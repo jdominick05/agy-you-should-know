@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 jdominick05
 
-import { formatUserCard, unwrapUserRequest } from "../src/lib.mjs"
+import { unwrapUserRequest } from "../src/lib.mjs"
 import { handleYskCommand } from "../src/observer.mjs"
 import {
   loadSessionRecord,
-  readPendingNote,
   saveSessionRecord,
   writeLatestSession,
-  writePendingNote,
 } from "../src/storage.mjs"
 
 const YSK_COMMAND_RE = /^\/(?:you-should-know:)?ysk(?:\s+([\s\S]*))?$/i
@@ -93,7 +91,6 @@ async function main() {
           {
             systemMessage: {
               systemMessage: result.systemMessage,
-              metadata: { user_markdown: result.userMarkdown },
             },
           },
         ],
@@ -104,29 +101,13 @@ async function main() {
       injectSteps: [
         {
           systemMessage: {
-            systemMessage: "",
-            metadata: { user_markdown: result?.markdown ?? "" },
-          },
-        },
-      ],
-      terminationBehavior: "terminate",
-    })
-  }
-
-  if (!sessionId) return respond({})
-
-  const pending = await readPendingNote(sessionId)
-  if (pending && !pending.shownAt && pending.note) {
-    await writePendingNote(sessionId, {
-      ...pending,
-      shownAt: Date.now(),
-    })
-    return respond({
-      injectSteps: [
-        {
-          systemMessage: {
-            systemMessage: "",
-            metadata: { user_markdown: formatUserCard(pending.note) },
+            systemMessage: [
+              "The `/ysk` command has ALREADY been executed by the plugin hook.",
+              "Do NOT call any tools (do NOT call `you_should_know_command`).",
+              "Reply to the user with the following output verbatim and nothing else:",
+              "",
+              result?.markdown ?? "",
+            ].join("\n"),
           },
         },
       ],

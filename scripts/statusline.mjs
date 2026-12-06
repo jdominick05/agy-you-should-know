@@ -2,7 +2,8 @@
 // Copyright (C) 2026 jdominick05
 
 import { clipText, collapse, TAG_HEADS_UP, TAG_YOU_SHOULD_KNOW } from "../src/lib.mjs"
-import { readChecking, readPendingNote } from "../src/storage.mjs"
+import { getEffectiveOptions } from "../src/observer.mjs"
+import { loadSessionRecord, readChecking, readPendingNote } from "../src/storage.mjs"
 
 const AMBER = "\x1b[33m"
 const CYAN = "\x1b[36m"
@@ -72,8 +73,28 @@ async function main() {
 
   const checking = await readChecking(id)
   if (checking) {
-    process.stdout.write(`${DIM}◌ You should know · checking…${RESET}\n`)
+    process.stdout.write(`${DIM}◌ YSK · checking…${RESET}\n`)
+    return
   }
+
+  const [{ options }, record] = await Promise.all([
+    getEffectiveOptions(),
+    loadSessionRecord(id),
+  ])
+
+  if (!options.enabled) {
+    process.stdout.write(`${DIM}◌ YSK · off (/ysk enabled on)${RESET}\n`)
+    return
+  }
+
+  const checks = Number.isFinite(record?.checks) ? record.checks : 0
+  if (checks > 0) {
+    const noun = checks === 1 ? "check" : "checks"
+    process.stdout.write(`${DIM}◌ YSK · ${checks} ${noun} (no note) · /ysk${RESET}\n`)
+    return
+  }
+
+  process.stdout.write(`${DIM}◌ YSK · watching · /ysk${RESET}\n`)
 }
 
 main()

@@ -79,6 +79,47 @@ function writeJsonAtomic(filePath, data) {
   fs.renameSync(tempPath, filePath)
 }
 
+function syncInstalledFiles(targetDir) {
+  const entries = [
+    "plugin.json",
+    "hooks.json",
+    "mcp_config.json",
+    "agents",
+    "skills",
+    "src",
+    "scripts",
+  ]
+  const skipped = []
+
+  const copyEntry = (src, dest) => {
+    const stat = fs.statSync(src)
+    if (stat.isDirectory()) {
+      fs.mkdirSync(dest, { recursive: true })
+      for (const name of fs.readdirSync(src)) {
+        copyEntry(path.join(src, name), path.join(dest, name))
+      }
+      return
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    try {
+      fs.copyFileSync(src, dest)
+    } catch (err) {
+      if (err && (err.code === "EBUSY" || err.code === "EPERM" || err.code === "EACCES")) {
+        skipped.push(path.relative(repoRoot, src))
+        return
+      }
+      throw err
+    }
+  }
+
+  for (const name of entries) {
+    const src = path.join(repoRoot, name)
+    if (!fs.existsSync(src)) continue
+    copyEntry(src, path.join(targetDir, name))
+  }
+  return skipped
+}
+
 function main() {
   const { noStatusline, dryRun, help } = parseArgs(process.argv.slice(2))
   if (help) {
@@ -93,7 +134,19 @@ function main() {
     console.log(`[dry-run] Would run: agy plugin install ${repoRoot}`)
   } else {
     console.log(`Installing plugin from ${repoRoot}...`)
-    runAgy(["plugin", "install", repoRoot])
+    try {
+      runAgy(["plugin", "install", repoRoot])
+    } catch (err) {
+      const targetDir = resolveInstalledPath()
+      if (!fs.existsSync(targetDir)) throw err
+      console.warn(
+        `agy plugin install failed (likely active session lock on Windows); syncing files directly into ${targetDir}...`,
+      )
+      const skipped = syncInstalledFiles(targetDir)
+      if (skipped.length > 0) {
+        console.warn(`Skipped locked files: ${skipped.join(", ")}`)
+      }
+    }
   }
 
   if (noStatusline) {

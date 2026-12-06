@@ -365,7 +365,7 @@ test("maybeCheck in AFK mode returns { afk: true, prompt } without writing pendi
   }
 })
 
-test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, and dedupes turns", async () => {
+test("hook-pre-invocation respects YSK_INTERNAL=1, keeps normal prompts clean, and dedupes turns", async () => {
   const dir = makeTempDir()
   try {
     const env = { YSK_DATA_DIR: dir }
@@ -383,7 +383,7 @@ test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, a
     assert.equal(internalRes.code, 0)
     assert.deepEqual(JSON.parse(internalRes.stdout), {})
 
-    // Pending note is delivered once on normal prompt
+    // Normal prompt stays clean ({}) even when a pending note exists (shown via statusLine / /ysk read)
     await writePendingNote(
       "conv-hook-1",
       {
@@ -411,16 +411,10 @@ test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, a
       env,
     )
     assert.equal(firstNormal.code, 0)
-    const parsedFirst = JSON.parse(firstNormal.stdout)
-    assert.equal(parsedFirst.terminationBehavior, undefined)
-    assert.ok(
-      parsedFirst.injectSteps[0].systemMessage.metadata.user_markdown.includes(
-        "The lockfile pins an older patch.",
-      ),
-    )
+    assert.deepEqual(JSON.parse(firstNormal.stdout), {})
 
-    const pendingAfterShow = await readPendingNote("conv-hook-1", dir)
-    assert.ok(pendingAfterShow.shownAt > 0)
+    const pendingAfter = await readPendingNote("conv-hook-1", dir)
+    assert.equal(pendingAfter.shownAt, 0)
 
     // Same turn fingerprint (initialNumSteps + lastUserInput) is deduped
     const dupTurn = await runScript(
@@ -437,21 +431,6 @@ test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, a
     assert.equal(dupTurn.code, 0)
     assert.deepEqual(JSON.parse(dupTurn.stdout), {})
 
-    // New turn does NOT re-deliver an already-shown pending note
-    const secondNormal = await runScript(
-      "scripts/hook-pre-invocation.mjs",
-      {
-        conversationId: "conv-hook-1",
-        cwd: dir,
-        modelName: "m",
-        lastUserInput: "<USER_REQUEST>Next prompt</USER_REQUEST>",
-        initialNumSteps: 4,
-      },
-      env,
-    )
-    assert.equal(secondNormal.code, 0)
-    assert.deepEqual(JSON.parse(secondNormal.stdout), {})
-
     // latest.json updated
     const latest = await readLatestSession(dir)
     assert.equal(latest?.conversationId, "conv-hook-1")
@@ -460,7 +439,7 @@ test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, a
   }
 })
 
-test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-useful, and dismiss", async () => {
+test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-useful, and dismiss without metadata", async () => {
   const dir = makeTempDir()
   try {
     const env = { YSK_DATA_DIR: dir }
@@ -484,8 +463,10 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
 
     // status (including namespaced /you-should-know:ysk)
     const statusOut = await runCmd(1, "/you-should-know:ysk")
-    assert.equal(statusOut.terminationBehavior, "terminate")
-    assert.ok(statusOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("You should know settings"))
+    assert.equal(statusOut.terminationBehavior, undefined)
+    assert.equal(statusOut.injectSteps[0].systemMessage.metadata, undefined)
+    assert.ok(statusOut.injectSteps[0].systemMessage.systemMessage.includes("ALREADY been executed"))
+    assert.ok(statusOut.injectSteps[0].systemMessage.systemMessage.includes("You should know settings"))
 
     // Same turn step dedupe for slash command
     const dupCmd = await runCmd(1, "/you-should-know:ysk")
@@ -501,13 +482,17 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
       dir,
     )
     const readOut = await runCmd(2, "/ysk read")
-    assert.equal(readOut.terminationBehavior, "terminate")
-    assert.ok(readOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Note for read."))
+    assert.equal(readOut.terminationBehavior, undefined)
+    assert.equal(readOut.injectSteps[0].systemMessage.metadata, undefined)
+    assert.ok(readOut.injectSteps[0].systemMessage.systemMessage.includes("ALREADY been executed"))
+    assert.ok(readOut.injectSteps[0].systemMessage.systemMessage.includes("Note for read."))
 
     // dismiss
     const dismissOut = await runCmd(3, "/ysk dismiss")
-    assert.equal(dismissOut.terminationBehavior, "terminate")
-    assert.ok(dismissOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Dismissed: Note for read."))
+    assert.equal(dismissOut.terminationBehavior, undefined)
+    assert.equal(dismissOut.injectSteps[0].systemMessage.metadata, undefined)
+    assert.ok(dismissOut.injectSteps[0].systemMessage.systemMessage.includes("ALREADY been executed"))
+    assert.ok(dismissOut.injectSteps[0].systemMessage.systemMessage.includes("Dismissed: Note for read."))
     assert.equal(await readPendingNote(conv, dir), null)
 
     // useful
@@ -521,8 +506,9 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
     )
     const usefulOut = await runCmd(4, "/ysk useful explain impact")
     assert.equal(usefulOut.terminationBehavior, undefined)
+    assert.equal(usefulOut.injectSteps[0].systemMessage.metadata, undefined)
     assert.ok(usefulOut.injectSteps[0].systemMessage.systemMessage.includes("explain impact"))
-    assert.ok(usefulOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Note for useful."))
+    assert.ok(usefulOut.injectSteps[0].systemMessage.systemMessage.includes("Note for useful."))
     assert.equal(await readPendingNote(conv, dir), null)
 
     // ask
@@ -536,6 +522,7 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
     )
     const askOut = await runCmd(5, "/ysk ask")
     assert.equal(askOut.terminationBehavior, undefined)
+    assert.equal(askOut.injectSteps[0].systemMessage.metadata, undefined)
     assert.ok(askOut.injectSteps[0].systemMessage.systemMessage.includes("Note for ask."))
     assert.equal(await readPendingNote(conv, dir), null)
 
@@ -549,8 +536,10 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
       dir,
     )
     const knownOut = await runCmd(6, "/ysk known")
-    assert.equal(knownOut.terminationBehavior, "terminate")
-    assert.ok(knownOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Marked as known: Note for known."))
+    assert.equal(knownOut.terminationBehavior, undefined)
+    assert.equal(knownOut.injectSteps[0].systemMessage.metadata, undefined)
+    assert.ok(knownOut.injectSteps[0].systemMessage.systemMessage.includes("ALREADY been executed"))
+    assert.ok(knownOut.injectSteps[0].systemMessage.systemMessage.includes("Marked as known: Note for known."))
     assert.equal(await readPendingNote(conv, dir), null)
 
     // not-useful
@@ -563,9 +552,11 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
       dir,
     )
     const notUsefulOut = await runCmd(7, "/ysk not-useful")
-    assert.equal(notUsefulOut.terminationBehavior, "terminate")
+    assert.equal(notUsefulOut.terminationBehavior, undefined)
+    assert.equal(notUsefulOut.injectSteps[0].systemMessage.metadata, undefined)
+    assert.ok(notUsefulOut.injectSteps[0].systemMessage.systemMessage.includes("ALREADY been executed"))
     assert.ok(
-      notUsefulOut.injectSteps[0].systemMessage.metadata.user_markdown.includes(
+      notUsefulOut.injectSteps[0].systemMessage.systemMessage.includes(
         "Recorded as not useful and dismissed: Note for noise.",
       ),
     )
@@ -580,7 +571,7 @@ test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-use
   }
 })
 
-test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and exits fast when spawning worker", async () => {
+test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and runs even when fullyIdle is false", async () => {
   const dir = makeTempDir()
   try {
     const env = { YSK_DATA_DIR: dir }
@@ -624,7 +615,7 @@ test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and exits fast 
         workspacePaths: [dir],
         modelName: "m",
         terminationReason: "NO_TOOL_CALL",
-        fullyIdle: true,
+        fullyIdle: false,
         continuationActive: false,
       },
       env,
@@ -638,25 +629,46 @@ test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and exits fast 
     assert.equal(latest?.conversationId, "conv-stop-fast")
     assert.equal(latest?.cwd, dir)
 
-    // Brief wait so detached worker finishes reading before temp dir cleanup
-    await new Promise((r) => setTimeout(r, 250))
+    // Brief wait so detached worker finishes logging skip reason before temp dir cleanup
+    await new Promise((r) => setTimeout(r, 350))
+    const logText = fs.readFileSync(path.join(dir, "observer.log"), "utf8")
+    assert.ok(logText.includes("skip: minMessages"))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test("statusline outputs nothing when idle, checking indicator, and ANSI pending notes", async () => {
+test("statusline outputs dim idle status, checking indicator, and ANSI pending notes", async () => {
   const dir = makeTempDir()
   try {
     const env = { YSK_DATA_DIR: dir }
 
-    const idle = await runScript(
+    const watching = await runScript(
       "scripts/statusline.mjs",
       { conversation_id: "conv-sl", terminal_width: 100 },
       env,
     )
-    assert.equal(idle.code, 0)
-    assert.equal(idle.stdout, "")
+    assert.equal(watching.code, 0)
+    assert.equal(watching.stdout, "\x1b[2m◌ YSK · watching · /ysk\x1b[0m\n")
+
+    await saveSessionRecord("conv-sl", { lastAssistant: 12, checks: 3, ignored: 0, skip: 0 }, dir)
+    const checked = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "conv-sl", terminal_width: 100 },
+      env,
+    )
+    assert.equal(checked.code, 0)
+    assert.equal(checked.stdout, "\x1b[2m◌ YSK · 3 checks (no note) · /ysk\x1b[0m\n")
+
+    await saveSettingsPatch({ enabled: false }, dir)
+    const disabled = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "conv-sl", terminal_width: 100 },
+      env,
+    )
+    assert.equal(disabled.code, 0)
+    assert.equal(disabled.stdout, "\x1b[2m◌ YSK · off (/ysk enabled on)\x1b[0m\n")
+    await saveSettingsPatch({ enabled: true }, dir)
 
     await writeChecking("conv-sl", { conversationId: "conv-sl", startedAt: Date.now() }, dir)
     const checking = await runScript(
@@ -665,7 +677,7 @@ test("statusline outputs nothing when idle, checking indicator, and ANSI pending
       env,
     )
     assert.equal(checking.code, 0)
-    assert.equal(checking.stdout, "\x1b[2m◌ You should know · checking…\x1b[0m\n")
+    assert.equal(checking.stdout, "\x1b[2m◌ YSK · checking…\x1b[0m\n")
 
     await writePendingNote(
       "conv-sl",

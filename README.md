@@ -2,7 +2,7 @@
 
 A CLI side observer plugin for Antigravity (`agy`) that quietly watches your coding sessions and surfaces **one thing you might have missed** — a hidden tradeoff, a questionable claim, a subtle bug, or a state dependency — without interrupting your flow.
 
-Most checks say `learn: none` and stay silent. When a check finds something worth knowing, it appears in your stacked `statusLine` and as an inline card on your next prompt.
+Most checks say `learn: none`. When a check finds something worth knowing, it appears in your stacked `statusLine` and can be viewed with `/ysk read`.
 
 ## Quickstart
 
@@ -28,7 +28,7 @@ Installer flags:
 
 ## `/ysk` Commands
 
-`/ysk` commands are handled directly in the `PreInvocation` hook without spending main-agent tokens (except `/ysk useful` and `/ysk ask`, which hand the note to the main agent):
+`/ysk` commands are executed immediately in the `PreInvocation` hook and printed verbatim (while `/ysk useful` and `/ysk ask` hand the note to the main agent):
 
 ### Note actions
 - `/ysk read` — show the pending note for the current conversation
@@ -67,7 +67,7 @@ By default, `scripts/install.mjs` configures `~/.gemini/antigravity-cli/settings
 }
 ```
 
-When idle, `statusline.mjs` prints nothing so the default bar stays clean. While a background check is running it shows `◌ You should know · checking…`, and when a note is ready it shows a single-line colored indicator (`Heads up` in amber, `You should know` in cyan) with quick `/ysk` hints.
+When idle, `statusline.mjs` shows a subtle dim indicator (`◌ YSK · watching · /ysk` or `◌ YSK · N checks (no note) · /ysk`). While a background check is running it shows `◌ YSK · checking…`, and when a note is ready it shows a single-line colored indicator (`Heads up` in amber, `You should know` in cyan) with quick `/ysk` hints (use `/ysk read` to view the full explanation).
 
 ## AFK Mode
 

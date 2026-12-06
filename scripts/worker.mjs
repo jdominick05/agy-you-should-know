@@ -31,18 +31,12 @@ async function main() {
     return
   }
 
-  const result = await maybeCheck({
+  await maybeCheck({
     conversationId,
     transcriptPath,
     cwd,
     modelName,
   })
-
-  if (result?.note) {
-    await appendLog(`worker: note ready (${result.note.tag}, afk=${Boolean(result.afk)})`)
-  } else {
-    await appendLog("worker: check completed (no note)")
-  }
 }
 
 main()

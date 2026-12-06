@@ -58,7 +58,6 @@ async function main() {
   if (
     !conversationId ||
     terminationReason !== "NO_TOOL_CALL" ||
-    fullyIdle !== true ||
     continuationActive === true ||
     !transcriptPath
   ) {

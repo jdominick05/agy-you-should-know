@@ -205,13 +205,22 @@ export async function maybeCheck({
   if (!conversationId || !transcriptPath) return null
 
   const { options } = await getEffectiveOptions(dir)
-  if (!force && !options.enabled) return null
-  if (!inScope(cwd, options)) return null
+  if (!force && !options.enabled) {
+    await appendLog("skip: disabled", dir)
+    return null
+  }
+  if (!inScope(cwd, options)) {
+    await appendLog("skip: out of scope", dir)
+    return null
+  }
 
   let lease = null
   if (!force) {
     lease = await acquireCheckLease(conversationId, { root: path.join(dir, "leases") })
-    if (!lease) return null
+    if (!lease) {
+      await appendLog("skip: check lease held", dir)
+      return null
+    }
   }
 
   try {
@@ -227,7 +236,10 @@ export async function maybeCheck({
     const transcript = buildTranscriptFromJsonl(rawTranscript, {
       maxChars: options.maxTranscriptChars,
     })
-    if (!transcript.trim()) return null
+    if (!transcript.trim()) {
+      await appendLog("skip: empty transcript", dir)
+      return null
+    }
 
     const record = await loadSessionRecord(conversationId, dir)
     if (assistantCount < record.lastAssistant) {
@@ -236,16 +248,30 @@ export async function maybeCheck({
 
     if (!force) {
       const pending = await readPendingNote(conversationId, dir)
-      if (pending) return null
-      if (assistantCount < options.minMessages) return null
-      if (record.lastAssistant > 0 && assistantCount - record.lastAssistant < options.every) {
+      if (pending) {
+        await appendLog("skip: pending", dir)
         return null
       }
-      if (options.maxChecks > 0 && record.checks >= options.maxChecks) return null
+      if (assistantCount < options.minMessages) {
+        await appendLog(`skip: minMessages (${assistantCount}/${options.minMessages})`, dir)
+        return null
+      }
+      if (record.lastAssistant > 0 && assistantCount - record.lastAssistant < options.every) {
+        await appendLog(
+          `skip: every (${assistantCount - record.lastAssistant}/${options.every})`,
+          dir,
+        )
+        return null
+      }
+      if (options.maxChecks > 0 && record.checks >= options.maxChecks) {
+        await appendLog(`skip: maxChecks (${record.checks}/${options.maxChecks})`, dir)
+        return null
+      }
       if (record.skip > 0) {
         record.skip -= 1
         record.lastAssistant = assistantCount
         await saveSessionRecord(conversationId, record, dir)
+        await appendLog(`skip: backoff (remaining=${record.skip})`, dir)
         return null
       }
     }
@@ -256,6 +282,7 @@ export async function maybeCheck({
     if (cwd) record.cwd = cwd
     if (transcriptPath) record.transcriptPath = transcriptPath
     await saveSessionRecord(conversationId, record, dir)
+    const checkNum = record.checks
 
     const selectedModel =
       options.observerModel === "session" ? modelName : options.observerModel
@@ -295,14 +322,20 @@ export async function maybeCheck({
 
     const rawText = typeof response === "string" ? response : String(response?.text ?? "")
     const note = parseNote(rawText)
-    if (!note) return null
+    if (!note) {
+      await appendLog(`check #${checkNum}: learn: none`, dir)
+      return null
+    }
 
     const key = noteKey(note.line)
     const latestGlobal = await loadGlobalState(dir)
     const duplicate =
       latestGlobal.seen.some((item) => noteKey(item.line) === key) ||
       latestGlobal.known.some((item) => noteKey(item.line) === key)
-    if (duplicate) return null
+    if (duplicate) {
+      await appendLog(`check #${checkNum}: duplicate`, dir)
+      return null
+    }
 
     const recorded = await mutateGlobalState((latest) => {
       const exists =
@@ -320,9 +353,13 @@ export async function maybeCheck({
       }
     }, dir)
 
-    if (!recorded?.result) return null
+    if (!recorded?.result) {
+      await appendLog(`check #${checkNum}: duplicate`, dir)
+      return null
+    }
 
     if (options.afk && !force) {
+      await appendLog(`check #${checkNum}: note (${note.tag}, afk=true)`, dir)
       return { note, afk: true, prompt: afkPrompt(note) }
     }
 
@@ -331,6 +368,7 @@ export async function maybeCheck({
       { conversationId, note, createdAt: Date.now(), shownAt: 0 },
       dir,
     )
+    await appendLog(`check #${checkNum}: note (${note.tag})`, dir)
     return { note, afk: false }
   } finally {
     await clearChecking(conversationId, dir).catch(() => {})
