@@ -492,6 +492,14 @@ export async function handleYskCommand({
       if (!conversationId) {
         return { kind: "reply", markdown: "No active conversation for preview." }
       }
+      const existing = await readPendingNote(conversationId, dir)
+      if (existing && !existing.sample && !existing.note?.sample) {
+        return {
+          kind: "reply",
+          markdown:
+            "A real note is already pending for this conversation. Act on it (/ysk read, useful, ask, known, not-useful, dismiss) before running /ysk preview.",
+        }
+      }
       const variant = action.variant === "ysk" ? "ysk" : "heads-up"
       const sampleNote = PREVIEW_NOTES[variant]
       await writePendingNote(

@@ -870,3 +870,83 @@ test("/ysk preview seeds a sample note whose actions leave memory, checks, and i
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("/ysk preview refuses without overwriting an existing real pending note", async () => {
+  const dir = makeTempDir()
+  try {
+    const conv = "conv-preview-real"
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: {
+          line: "Real pending warning.",
+          tag: "Heads up",
+          explanation: "Original explanation.",
+        },
+        createdAt: 1234567890,
+        shownAt: 42,
+      },
+      dir,
+    )
+
+    const resDefault = await handleYskCommand({
+      rawArgs: "preview",
+      conversationId: conv,
+      dataDir: dir,
+    })
+    assert.equal(resDefault.kind, "reply")
+    assert.ok(resDefault.markdown.includes("A real note is already pending"))
+
+    const resYsk = await handleYskCommand({
+      rawArgs: "preview ysk",
+      conversationId: conv,
+      dataDir: dir,
+    })
+    assert.equal(resYsk.kind, "reply")
+    assert.ok(resYsk.markdown.includes("A real note is already pending"))
+
+    const pending = await readPendingNote(conv, dir)
+    assert.equal(pending?.sample, undefined)
+    assert.equal(pending?.note?.sample, undefined)
+    assert.equal(pending?.note?.line, "Real pending warning.")
+    assert.equal(pending?.note?.tag, "Heads up")
+    assert.equal(pending?.note?.explanation, "Original explanation.")
+    assert.equal(pending?.createdAt, 1234567890)
+    assert.equal(pending?.shownAt, 42)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("/ysk preview ysk replaces an existing sample preview note", async () => {
+  const dir = makeTempDir()
+  try {
+    const conv = "conv-preview-replace"
+
+    const first = await handleYskCommand({
+      rawArgs: "preview",
+      conversationId: conv,
+      dataDir: dir,
+    })
+    assert.equal(first.kind, "reply")
+    assert.ok(first.markdown.includes("Preview note ready (Heads up"))
+    assert.equal((await readPendingNote(conv, dir))?.note?.tag, "Heads up")
+
+    const second = await handleYskCommand({
+      rawArgs: "preview ysk",
+      conversationId: conv,
+      dataDir: dir,
+    })
+    assert.equal(second.kind, "reply")
+    assert.ok(second.markdown.includes("Preview note ready (You should know"))
+
+    const pending = await readPendingNote(conv, dir)
+    assert.equal(pending?.sample, true)
+    assert.equal(pending?.note?.sample, true)
+    assert.equal(pending?.note?.tag, "You should know")
+    assert.ok(pending?.note?.line.includes("SQLite WAL checkpoints"))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
