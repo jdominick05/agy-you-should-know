@@ -103,9 +103,10 @@ function main() {
 
   const installedPath = resolveInstalledPath()
   const scriptPath = `${installedPath.replace(/\\/g, "/")}/scripts/statusline.mjs`
+  const command = /\s/.test(scriptPath) ? `node "${scriptPath}"` : `node ${scriptPath}`
   const statusLineConfig = {
     type: "command",
-    command: `node "${scriptPath}"`,
+    command,
     stack_with_default: true,
   }
 

@@ -62,7 +62,7 @@ By default, `scripts/install.mjs` configures `~/.gemini/antigravity-cli/settings
 ```json
 "statusLine": {
   "type": "command",
-  "command": "node \"<installed-plugin-path>/scripts/statusline.mjs\"",
+  "command": "node <installed-plugin-path>/scripts/statusline.mjs",
   "stack_with_default": true
 }
 ```
