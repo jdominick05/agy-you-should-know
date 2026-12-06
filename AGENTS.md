@@ -32,8 +32,8 @@ A worker owns exactly one issue:
    `node tools/pr-ready.mjs --self-test`, `node tools/privacy-scan.mjs --self-test`,
    and `node tools/privacy-scan.mjs .`.
 3. Open a PR with plain `Closes #N`, the `Demo:` / `Reuses:` / `Removes:`
-   evidence lines, and the verification summary. Request a review from a second
-   read-only reviewer or the owner.
+   evidence lines, and the verification summary. Request a review by commenting
+   `@codex review` on the PR.
 4. Report back ("PR up, review requested") and stop. The orchestrator
    re-engages the worker when the review lands. Fix every finding with a test,
    resolve the thread, push, and request a new review for the new head SHA.
@@ -49,19 +49,20 @@ pushes directly to `main`.
 
 ## Review contract
 
-There is no Codex bot in this repository. A review is a PR comment containing:
+Reviews are requested by commenting `@codex review` on the PR and evaluated
+against `chatgpt-codex-connector` (stripping `[bot]`, overridable via `REVIEWER`
+env). `tools/pr-ready.mjs` checks the newest `codex-review-state:v1` JSON
+payload (`code_review` / `security_review` / root -> `commit_sha`, `status`,
+`has_unresolved_findings`) with fallback to `Reviewed commit: <sha>`:
 
 ```text
-<!-- agent-review:v1 -->
-Reviewed commit: <full head SHA>
-RESULT: PASS
-Findings: none
+<!-- codex-review-state:v1 {"code_review":{"commit_sha":"<head SHA>","status":"completed","has_unresolved_findings":false}} -->
 ```
 
-`RESULT: FAIL` or a `Reviewed commit:` that does not match the current head SHA
-fails the gate. A native GitHub `APPROVED` review whose commit is the current
-head is also accepted. The gate never writes the marker; the reviewer or owner
-does.
+Pending statuses (`queued`, `in_progress`, `pending`) wait under `--wait`. A
+stale `commit_sha`, `has_unresolved_findings: true`, non-success status, or
+malformed newest marker fails the gate. The gate never writes the marker;
+`chatgpt-codex-connector` does.
 
 ## PR readiness and evidence
 

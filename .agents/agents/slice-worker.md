@@ -33,7 +33,7 @@ Read `AGENTS.md` and `HANDOFF.md` first. Work only on your issue.
    ```
 4. Commit, push, and open a PR with plain `Closes #<n>`, the `Demo:` /
    `Reuses:` / `Removes:` evidence lines, and the verification summary. Request
-   a review from a second read-only reviewer or the owner (`agent-review:v1`).
+   a review by commenting `@codex review` (`chatgpt-codex-connector`) on the PR.
 5. Report back and stop: PR number, branch, what passed, review requested.
 6. When the orchestrator tells you the review landed, read the PR comments and
    review threads (`gh pr view <n> --comments` and the inline comments API). Fix

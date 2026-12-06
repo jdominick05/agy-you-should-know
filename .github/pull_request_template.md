@@ -29,8 +29,7 @@ measure coverage.
 
 ## Review
 
-- [ ] A review marker for the head is posted:
-      `<!-- agent-review:v1 -->`, `Reviewed commit: <head SHA>`, `RESULT: PASS`
+- [ ] `@codex review` (`chatgpt-codex-connector`) completed on the head (`codex-review-state:v1` or `Reviewed commit: <head SHA>`, `has_unresolved_findings: false`)
 - [ ] Every finding is fixed with a test, or refused with a reason
 - [ ] A `Reuses: nothing existing` claim names the search terms and paths
 - [ ] Every review thread is resolved
