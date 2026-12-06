@@ -8,6 +8,8 @@ import path from "node:path"
 
 import {
   SIDE_OBSERVER_PROMPT,
+  TAG_HEADS_UP,
+  TAG_YOU_SHOULD_KNOW,
   afkPrompt,
   askPrompt,
   buildTranscriptFromJsonl,
@@ -50,6 +52,27 @@ import {
 } from "./storage.mjs"
 
 const MAX_IGNORE_SKIP = 4
+
+const PREVIEW_NOTES = Object.freeze({
+  "heads-up": {
+    line: "Role cache keys omit tenant id across workspaces.",
+    tag: TAG_HEADS_UP,
+    explanation: [
+      "**Cross-tenant cache collision**",
+      "- Cache lookups key only on `userId`, so workspace B can inherit workspace A's roles.",
+      "- Prefix keys with `tenantId` before wiring the shared cache store.",
+    ].join("\n"),
+  },
+  ysk: {
+    line: "SQLite WAL checkpoints wait on the oldest open read snapshot.",
+    tag: TAG_YOU_SHOULD_KNOW,
+    explanation: [
+      "**Unbounded WAL growth under long reads**",
+      "- Keeping a read transaction open across requests blocks `PASSIVE` checkpoints from reusing earlier frames.",
+      "- Close read snapshots promptly or use a short-lived connection for background reads.",
+    ].join("\n"),
+  },
+})
 
 function resolveDataDir(dataDir) {
   return dataDir || getDataDir()
@@ -465,6 +488,40 @@ export async function handleYskCommand({
   }
 
   if (action.kind === "note_action") {
+    if (action.action === "preview") {
+      if (!conversationId) {
+        return { kind: "reply", markdown: "No active conversation for preview." }
+      }
+      const existing = await readPendingNote(conversationId, dir)
+      if (existing && !existing.sample && !existing.note?.sample) {
+        return {
+          kind: "reply",
+          markdown:
+            "A real note is already pending for this conversation. Act on it (/ysk read, useful, ask, known, not-useful, dismiss) before running /ysk preview.",
+        }
+      }
+      const variant = action.variant === "ysk" ? "ysk" : "heads-up"
+      const sampleNote = PREVIEW_NOTES[variant]
+      await writePendingNote(
+        conversationId,
+        {
+          conversationId,
+          note: { ...sampleNote, sample: true },
+          createdAt: Date.now(),
+          shownAt: 0,
+          sample: true,
+        },
+        dir,
+      )
+      return {
+        kind: "reply",
+        markdown: [
+          `Preview note ready (${sampleNote.tag}; sample only, will not affect memory).`,
+          "Check the card below your prompt, or try /ysk read, /ysk useful, /ysk ask, /ysk known, /ysk not-useful, or /ysk dismiss.",
+        ].join("\n"),
+      }
+    }
+
     if (action.action === "check") {
       if (!conversationId || !transcriptPath) {
         return { kind: "reply", markdown: "No active session transcript to check." }
@@ -492,6 +549,7 @@ export async function handleYskCommand({
     if (!pending) {
       return { kind: "reply", markdown: "No pending note for this conversation." }
     }
+    const isSample = Boolean(pending.sample || pending.note?.sample)
 
     if (action.action === "read") {
       if (!pending.shownAt) {
@@ -501,13 +559,15 @@ export async function handleYskCommand({
     }
 
     if (action.action === "useful") {
-      await recordFeedback(pending.note.line, "useful", pending.note.tag, dir)
       await clearPendingNote(conversationId, pending.note.line, dir)
-      const record = await loadSessionRecord(conversationId, dir)
-      if (record.ignored !== 0 || record.skip !== 0) {
-        record.ignored = 0
-        record.skip = 0
-        await saveSessionRecord(conversationId, record, dir)
+      if (!isSample) {
+        await recordFeedback(pending.note.line, "useful", pending.note.tag, dir)
+        const record = await loadSessionRecord(conversationId, dir)
+        if (record.ignored !== 0 || record.skip !== 0) {
+          record.ignored = 0
+          record.skip = 0
+          await saveSessionRecord(conversationId, record, dir)
+        }
       }
       return {
         kind: "agent_prompt",
@@ -518,11 +578,13 @@ export async function handleYskCommand({
 
     if (action.action === "ask") {
       await clearPendingNote(conversationId, pending.note.line, dir)
-      const record = await loadSessionRecord(conversationId, dir)
-      if (record.ignored !== 0 || record.skip !== 0) {
-        record.ignored = 0
-        record.skip = 0
-        await saveSessionRecord(conversationId, record, dir)
+      if (!isSample) {
+        const record = await loadSessionRecord(conversationId, dir)
+        if (record.ignored !== 0 || record.skip !== 0) {
+          record.ignored = 0
+          record.skip = 0
+          await saveSessionRecord(conversationId, record, dir)
+        }
       }
       return {
         kind: "agent_prompt",
@@ -532,11 +594,25 @@ export async function handleYskCommand({
     }
 
     if (action.action === "known") {
+      if (isSample) {
+        await clearPendingNote(conversationId, pending.note.line, dir)
+        return {
+          kind: "reply",
+          markdown: `Marked as known (preview; memory unchanged): ${pending.note.line}`,
+        }
+      }
       await markKnown(pending.note.line, conversationId, dir)
       return { kind: "reply", markdown: `Marked as known: ${pending.note.line}` }
     }
 
     if (action.action === "not_useful") {
+      if (isSample) {
+        await clearPendingNote(conversationId, pending.note.line, dir)
+        return {
+          kind: "reply",
+          markdown: `Recorded as not useful and dismissed (preview; memory unchanged): ${pending.note.line}`,
+        }
+      }
       await recordFeedback(pending.note.line, "not_useful", pending.note.tag, dir)
       await clearPendingNote(conversationId, pending.note.line, dir)
       const record = await loadSessionRecord(conversationId, dir)
@@ -553,7 +629,12 @@ export async function handleYskCommand({
 
     if (action.action === "dismiss") {
       await clearPendingNote(conversationId, pending.note.line, dir)
-      return { kind: "reply", markdown: `Dismissed: ${pending.note.line}` }
+      return {
+        kind: "reply",
+        markdown: isSample
+          ? `Dismissed preview note: ${pending.note.line}`
+          : `Dismissed: ${pending.note.line}`,
+      }
     }
   }
 

@@ -181,15 +181,18 @@ async function main() {
     assert.equal(await readChecking(convId, dir), null)
     assert.ok(await readPendingNote(convId, dir))
 
-    // 2. Statusline renders the ANSI Heads up indicator.
+    // 2. Statusline renders the rounded multi-line ANSI Heads up card.
     const sl = await runScript(
       "scripts/statusline.mjs",
       { conversation_id: convId, terminal_width: 120 },
       env,
     )
     assert.equal(sl.code, 0)
+    assert.ok(sl.stdout.includes("╭"))
     assert.ok(sl.stdout.includes("Heads up"))
     assert.ok(sl.stdout.includes("Role cache keys omit tenant id"))
+    assert.ok(sl.stdout.includes("Cross-tenant cache collision"))
+    assert.ok(sl.stdout.includes("╰"))
 
     // 3. PreInvocation /ysk read & /ysk useful work without metadata.
     const readRes = await runScript(
@@ -265,6 +268,44 @@ async function main() {
     )
     assert.equal(stopRes.code, 0)
     assert.deepEqual(JSON.parse(stopRes.stdout), {})
+
+    // 7. /ysk preview seeds a sample note for statusline without mutating global memory.
+    const previewRes = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "demo-preview-conv",
+        transcriptPath,
+        cwd: REPO_ROOT,
+        modelName: "gemini-4-neon-high",
+        lastUserInput: "<USER_REQUEST>/ysk preview ysk</USER_REQUEST>",
+        initialNumSteps: 1,
+      },
+      env,
+    )
+    assert.equal(previewRes.code, 0)
+    const previewSl = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "demo-preview-conv", terminal_width: 104 },
+      env,
+    )
+    assert.equal(previewSl.code, 0)
+    assert.ok(previewSl.stdout.includes("You should know"))
+    assert.ok(previewSl.stdout.includes("preview"))
+
+    const dismissPreviewRes = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "demo-preview-conv",
+        transcriptPath,
+        cwd: REPO_ROOT,
+        modelName: "gemini-4-neon-high",
+        lastUserInput: "<USER_REQUEST>/ysk dismiss</USER_REQUEST>",
+        initialNumSteps: 2,
+      },
+      env,
+    )
+    assert.equal(dismissPreviewRes.code, 0)
+    assert.equal(await readPendingNote("demo-preview-conv", dir), null)
 
     // Brief wait for detached worker to finish before removing temp dir.
     await new Promise((r) => setTimeout(r, 300))

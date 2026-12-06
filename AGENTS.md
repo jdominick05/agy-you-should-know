@@ -8,7 +8,7 @@ surfaces findings in a stacked `statusLine`, handles `/ysk` commands in `PreInvo
 and exposes feedback/check tools over a stdio MCP server.
 
 - Runtime: Node.js `>= 20` (zero external npm dependencies, ESM `.mjs`).
-- Tests: `npm test` (27 tests).
+- Tests: `npm test` (31 tests).
 - Demo: `node scripts/demo.mjs` -> `RESULT demo ok`.
 - Plugin validation: `node tools/validate-plugin.mjs` -> `RESULT PASS`.
 - Gate self-tests: `node tools/pr-ready.mjs --self-test` and

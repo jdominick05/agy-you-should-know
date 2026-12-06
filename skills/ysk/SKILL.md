@@ -2,7 +2,7 @@
 name: ysk
 description: >-
   View or change You should know side-observer settings, or act on pending
-  notes (read, useful, ask, known, not-useful, dismiss, check).
+  notes (preview, read, useful, ask, known, not-useful, dismiss, check).
 disable-model-invocation: true
 ---
 

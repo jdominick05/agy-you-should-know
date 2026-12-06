@@ -76,7 +76,7 @@ const TOOLS = [
   },
   {
     name: "you_should_know_command",
-    description: "Execute a /ysk subcommand (status, help, read, check, useful, ask, known, not-useful, dismiss, or settings).",
+    description: "Execute a /ysk subcommand (status, help, preview, read, check, useful, ask, known, not-useful, dismiss, or settings).",
     inputSchema: {
       type: "object",
       properties: {
