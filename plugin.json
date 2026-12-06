@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "you-should-know",
+  "displayName": "You Should Know",
+  "version": "0.1.0",
+  "description": "A CLI side observer for Antigravity that watches sessions and surfaces one thing you might have missed.",
+  "author": {
+    "name": "jdominick05"
+  },
+  "homepage": "https://github.com/jdominick05/agy-you-should-know",
+  "repository": "https://github.com/jdominick05/agy-you-should-know",
+  "suggestedPrompts": [
+    "/ysk",
+    "/ysk help"
+  ]
+}

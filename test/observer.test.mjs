@@ -1,0 +1,705 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import test from "node:test"
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  avoidedTopics,
+  handleYskCommand,
+  markKnown,
+  maybeCheck,
+  recordFeedback,
+} from "../src/observer.mjs"
+import {
+  loadGlobalState,
+  loadSessionRecord,
+  readChecking,
+  readLatestSession,
+  readPendingNote,
+  saveSessionRecord,
+  saveSettingsPatch,
+  writeChecking,
+  writePendingNote,
+} from "../src/storage.mjs"
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+function runScript(relPath, stdinObj, envOverrides = {}) {
+  const scriptPath = path.join(REPO_ROOT, relPath)
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [scriptPath], {
+      cwd: REPO_ROOT,
+      windowsHide: true,
+      env: { ...process.env, ...envOverrides },
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    let stdout = ""
+    let stderr = ""
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk
+    })
+    child.stderr.setEncoding("utf8")
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk
+    })
+    child.on("error", reject)
+    child.on("close", (code) => {
+      resolve({ code, stdout, stderr })
+    })
+    const input = stdinObj === undefined ? "" : JSON.stringify(stdinObj)
+    child.stdin.end(input, "utf8")
+  })
+}
+
+function makeTempDir(prefix = "ysk-observer-test-") {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+}
+
+function makeTranscript(dir, assistantCount, userPrefix = "User turn", assistantPrefix = "Assistant turn") {
+  const lines = []
+  for (let i = 0; i < assistantCount; i++) {
+    lines.push(
+      JSON.stringify({
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        step_index: i * 2,
+        content: `<USER_REQUEST>${userPrefix} ${i}</USER_REQUEST>`,
+      }),
+    )
+    lines.push(
+      JSON.stringify({
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        content: `${assistantPrefix} ${i}`,
+      }),
+    )
+  }
+  const file = path.join(dir, `transcript-${assistantCount}.jsonl`)
+  fs.writeFileSync(file, `${lines.join("\n")}\n`, "utf8")
+  return file
+}
+
+test("maybeCheck enforces cadence (minMessages, every, maxChecks) and compaction reset", async () => {
+  const dir = makeTempDir()
+  try {
+    await saveSettingsPatch({ minMessages: 3, every: 2, maxChecks: 2 }, dir)
+    let calls = 0
+    const runner = async () => {
+      calls += 1
+      return { text: "learn: none" }
+    }
+
+    // Below minMessages (2 < 3)
+    const t2 = makeTranscript(dir, 2)
+    assert.equal(
+      await maybeCheck({
+        conversationId: "conv-cadence",
+        transcriptPath: t2,
+        cwd: dir,
+        modelName: "session-m",
+        dataDir: dir,
+        sideModelRunner: runner,
+      }),
+      null,
+    )
+    assert.equal(calls, 0)
+
+    // Reaches minMessages (3 >= 3) -> check #1
+    const t3 = makeTranscript(dir, 3)
+    await maybeCheck({
+      conversationId: "conv-cadence",
+      transcriptPath: t3,
+      cwd: dir,
+      modelName: "session-m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.equal(calls, 1)
+
+    // 4 - 3 < every (2) -> skipped
+    const t4 = makeTranscript(dir, 4)
+    await maybeCheck({
+      conversationId: "conv-cadence",
+      transcriptPath: t4,
+      cwd: dir,
+      modelName: "session-m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.equal(calls, 1)
+
+    // 5 - 3 >= every (2) -> check #2
+    const t5 = makeTranscript(dir, 5)
+    await maybeCheck({
+      conversationId: "conv-cadence",
+      transcriptPath: t5,
+      cwd: dir,
+      modelName: "session-m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.equal(calls, 2)
+
+    // maxChecks = 2 reached -> skipped even at 10 messages
+    const t10 = makeTranscript(dir, 10)
+    await maybeCheck({
+      conversationId: "conv-cadence",
+      transcriptPath: t10,
+      cwd: dir,
+      modelName: "session-m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.equal(calls, 2)
+
+    // Compaction reset: transcript shrinks below lastAssistant (4 < 10 -> lastAssistant resets to 0)
+    await saveSettingsPatch({ maxChecks: 5 }, dir)
+    await saveSessionRecord("conv-cadence", { lastAssistant: 10, checks: 2, ignored: 0, skip: 0 }, dir)
+    await maybeCheck({
+      conversationId: "conv-cadence",
+      transcriptPath: t4,
+      cwd: dir,
+      modelName: "session-m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.equal(calls, 3)
+    const rec = await loadSessionRecord("conv-cadence", dir)
+    assert.equal(rec.lastAssistant, 4)
+    assert.equal(rec.checks, 3)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("maybeCheck skips out-of-scope cwd and existing pending notes, and clears checking marker", async () => {
+  const dir = makeTempDir()
+  try {
+    await saveSettingsPatch(
+      { minMessages: 2, projects: ["C:\\Allowed\\Project"], exclude: ["C:\\Allowed\\Project\\Secret"] },
+      dir,
+    )
+    const t = makeTranscript(dir, 3)
+    let calls = 0
+    const runner = async () => {
+      calls += 1
+      return { text: "learn: Note one.\ntag: You should know\nexplain:\n**Title**\nDetail." }
+    }
+
+    assert.equal(
+      await maybeCheck({
+        conversationId: "conv-scope",
+        transcriptPath: t,
+        cwd: "C:\\Other\\Repo",
+        modelName: "m",
+        dataDir: dir,
+        sideModelRunner: runner,
+      }),
+      null,
+    )
+    assert.equal(
+      await maybeCheck({
+        conversationId: "conv-scope",
+        transcriptPath: t,
+        cwd: "C:\\Allowed\\Project\\Secret",
+        modelName: "m",
+        dataDir: dir,
+        sideModelRunner: runner,
+      }),
+      null,
+    )
+    assert.equal(calls, 0)
+
+    const ok = await maybeCheck({
+      conversationId: "conv-scope",
+      transcriptPath: t,
+      cwd: "C:\\Allowed\\Project\\App",
+      modelName: "m",
+      dataDir: dir,
+      sideModelRunner: runner,
+    })
+    assert.ok(ok?.note)
+    assert.equal(calls, 1)
+    assert.equal(await readChecking("conv-scope", dir), null)
+
+    // Pending note exists -> skip next non-forced check
+    const tMore = makeTranscript(dir, 12)
+    assert.equal(
+      await maybeCheck({
+        conversationId: "conv-scope",
+        transcriptPath: tMore,
+        cwd: "C:\\Allowed\\Project\\App",
+        modelName: "m",
+        dataDir: dir,
+        sideModelRunner: runner,
+      }),
+      null,
+    )
+    assert.equal(calls, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("maybeCheck dedupes against seen/known and does NOT fall back when explicit observerModel fails", async () => {
+  const dir = makeTempDir()
+  try {
+    await saveSettingsPatch({ minMessages: 2, every: 2, observerModel: "explicit-observer-model" }, dir)
+    const t = makeTranscript(dir, 4)
+
+    // Explicit observerModel fails -> must NOT retry with session model
+    const attemptedModels = []
+    const failingRunner = async ({ model }) => {
+      attemptedModels.push(model)
+      throw new Error("explicit model failed")
+    }
+    const failedRes = await maybeCheck({
+      conversationId: "conv-model",
+      transcriptPath: t,
+      cwd: dir,
+      modelName: "session-fallback-model",
+      force: true,
+      dataDir: dir,
+      sideModelRunner: failingRunner,
+    })
+    assert.equal(failedRes, null)
+    assert.deepEqual(attemptedModels, ["explicit-observer-model"])
+    assert.equal(await readChecking("conv-model", dir), null)
+
+    // First note succeeds and is recorded in seen
+    const first = await maybeCheck({
+      conversationId: "conv-dedupe-1",
+      transcriptPath: t,
+      cwd: dir,
+      modelName: "session-fallback-model",
+      force: true,
+      dataDir: dir,
+      sideModelRunner: async () => ({
+        text: "learn: Same topic already surfaced.\ntag: Heads up\nexplain:\n**Title**\nBody.",
+      }),
+    })
+    assert.ok(first?.note)
+
+    // Same topic in another conversation is deduped against seen
+    const dupSeen = await maybeCheck({
+      conversationId: "conv-dedupe-2",
+      transcriptPath: t,
+      cwd: dir,
+      modelName: "session-fallback-model",
+      force: true,
+      dataDir: dir,
+      sideModelRunner: async () => ({
+        text: "learn: same topic already surfaced!\ntag: Heads up\nexplain:\n**Title**\nBody.",
+      }),
+    })
+    assert.equal(dupSeen, null)
+
+    // Mark a different topic known, then verify it is deduped
+    await markKnown("User already knows about WAL mode.", undefined, dir)
+    const dupKnown = await maybeCheck({
+      conversationId: "conv-dedupe-3",
+      transcriptPath: t,
+      cwd: dir,
+      modelName: "session-fallback-model",
+      force: true,
+      dataDir: dir,
+      sideModelRunner: async () => ({
+        text: "learn: User already knows about WAL mode\ntag: You should know",
+      }),
+    })
+    assert.equal(dupKnown, null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("recordFeedback and markKnown merge concurrent updates without losing entries", async () => {
+  const dir = makeTempDir()
+  try {
+    await Promise.all([
+      recordFeedback("First useful note.", "useful", "Heads up", dir),
+      recordFeedback("Second dismissed note.", "not_useful", "You should know", dir),
+      markKnown("Known topic A.", undefined, dir),
+      markKnown("Known topic B.", undefined, dir),
+    ])
+
+    const state = await loadGlobalState(dir)
+    assert.equal(state.feedback.length, 2)
+    assert.equal(state.known.length, 2)
+    const avoided = avoidedTopics(state)
+    assert.ok(avoided.includes("Known topic A."))
+    assert.ok(avoided.includes("Known topic B."))
+    assert.ok(avoided.includes("First useful note."))
+    assert.ok(avoided.includes("Second dismissed note."))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("maybeCheck in AFK mode returns { afk: true, prompt } without writing pending note", async () => {
+  const dir = makeTempDir()
+  try {
+    await saveSettingsPatch({ minMessages: 2, afk: true }, dir)
+    const t = makeTranscript(dir, 3)
+    const res = await maybeCheck({
+      conversationId: "conv-afk",
+      transcriptPath: t,
+      cwd: dir,
+      modelName: "m",
+      dataDir: dir,
+      sideModelRunner: async () => ({
+        text: "learn: Migration drops index without concurrently.\ntag: Heads up\nexplain:\n**Blocking lock**\nTable locks during deploy.",
+      }),
+    })
+    assert.equal(res?.afk, true)
+    assert.equal(res?.note?.line, "Migration drops index without concurrently.")
+    assert.ok(res?.prompt?.includes("you_should_know_mark_known"))
+    assert.ok(res?.prompt?.includes("you_should_know_feedback"))
+    assert.equal(await readPendingNote("conv-afk", dir), null)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("hook-pre-invocation respects YSK_INTERNAL=1, delivers pending note once, and dedupes turns", async () => {
+  const dir = makeTempDir()
+  try {
+    const env = { YSK_DATA_DIR: dir }
+
+    // YSK_INTERNAL=1 guard
+    const internalRes = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "conv-hook-1",
+        lastUserInput: "<USER_REQUEST>/ysk</USER_REQUEST>",
+        initialNumSteps: 0,
+      },
+      { ...env, YSK_INTERNAL: "1" },
+    )
+    assert.equal(internalRes.code, 0)
+    assert.deepEqual(JSON.parse(internalRes.stdout), {})
+
+    // Pending note is delivered once on normal prompt
+    await writePendingNote(
+      "conv-hook-1",
+      {
+        conversationId: "conv-hook-1",
+        note: {
+          line: "The lockfile pins an older patch.",
+          tag: "Heads up",
+          explanation: "**Stale lockfile**\nUpdate lockfile before release.",
+        },
+        createdAt: Date.now(),
+        shownAt: 0,
+      },
+      dir,
+    )
+
+    const firstNormal = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "conv-hook-1",
+        cwd: dir,
+        modelName: "m",
+        lastUserInput: "<USER_REQUEST>Continue working</USER_REQUEST>",
+        initialNumSteps: 2,
+      },
+      env,
+    )
+    assert.equal(firstNormal.code, 0)
+    const parsedFirst = JSON.parse(firstNormal.stdout)
+    assert.equal(parsedFirst.terminationBehavior, undefined)
+    assert.ok(
+      parsedFirst.injectSteps[0].systemMessage.metadata.user_markdown.includes(
+        "The lockfile pins an older patch.",
+      ),
+    )
+
+    const pendingAfterShow = await readPendingNote("conv-hook-1", dir)
+    assert.ok(pendingAfterShow.shownAt > 0)
+
+    // Same turn fingerprint (initialNumSteps + lastUserInput) is deduped
+    const dupTurn = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "conv-hook-1",
+        cwd: dir,
+        modelName: "m",
+        lastUserInput: "<USER_REQUEST>Continue working</USER_REQUEST>",
+        initialNumSteps: 2,
+      },
+      env,
+    )
+    assert.equal(dupTurn.code, 0)
+    assert.deepEqual(JSON.parse(dupTurn.stdout), {})
+
+    // New turn does NOT re-deliver an already-shown pending note
+    const secondNormal = await runScript(
+      "scripts/hook-pre-invocation.mjs",
+      {
+        conversationId: "conv-hook-1",
+        cwd: dir,
+        modelName: "m",
+        lastUserInput: "<USER_REQUEST>Next prompt</USER_REQUEST>",
+        initialNumSteps: 4,
+      },
+      env,
+    )
+    assert.equal(secondNormal.code, 0)
+    assert.deepEqual(JSON.parse(secondNormal.stdout), {})
+
+    // latest.json updated
+    const latest = await readLatestSession(dir)
+    assert.equal(latest?.conversationId, "conv-hook-1")
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("hook-pre-invocation handles /ysk status, read, useful, ask, known, not-useful, and dismiss", async () => {
+  const dir = makeTempDir()
+  try {
+    const env = { YSK_DATA_DIR: dir }
+    const conv = "conv-cmds"
+
+    const runCmd = async (step, cmdText) => {
+      const res = await runScript(
+        "scripts/hook-pre-invocation.mjs",
+        {
+          conversationId: conv,
+          cwd: dir,
+          modelName: "m",
+          lastUserInput: `<USER_REQUEST>${cmdText}</USER_REQUEST>`,
+          initialNumSteps: step,
+        },
+        env,
+      )
+      assert.equal(res.code, 0)
+      return JSON.parse(res.stdout)
+    }
+
+    // status (including namespaced /you-should-know:ysk)
+    const statusOut = await runCmd(1, "/you-should-know:ysk")
+    assert.equal(statusOut.terminationBehavior, "terminate")
+    assert.ok(statusOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("You should know settings"))
+
+    // Same turn step dedupe for slash command
+    const dupCmd = await runCmd(1, "/you-should-know:ysk")
+    assert.deepEqual(dupCmd, {})
+
+    // read
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: { line: "Note for read.", tag: "You should know", explanation: "Details." },
+      },
+      dir,
+    )
+    const readOut = await runCmd(2, "/ysk read")
+    assert.equal(readOut.terminationBehavior, "terminate")
+    assert.ok(readOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Note for read."))
+
+    // dismiss
+    const dismissOut = await runCmd(3, "/ysk dismiss")
+    assert.equal(dismissOut.terminationBehavior, "terminate")
+    assert.ok(dismissOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Dismissed: Note for read."))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // useful
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: { line: "Note for useful.", tag: "Heads up", explanation: "Why." },
+      },
+      dir,
+    )
+    const usefulOut = await runCmd(4, "/ysk useful explain impact")
+    assert.equal(usefulOut.terminationBehavior, undefined)
+    assert.ok(usefulOut.injectSteps[0].systemMessage.systemMessage.includes("explain impact"))
+    assert.ok(usefulOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Note for useful."))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // ask
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: { line: "Note for ask.", tag: "You should know" },
+      },
+      dir,
+    )
+    const askOut = await runCmd(5, "/ysk ask")
+    assert.equal(askOut.terminationBehavior, undefined)
+    assert.ok(askOut.injectSteps[0].systemMessage.systemMessage.includes("Note for ask."))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // known
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: { line: "Note for known.", tag: "You should know" },
+      },
+      dir,
+    )
+    const knownOut = await runCmd(6, "/ysk known")
+    assert.equal(knownOut.terminationBehavior, "terminate")
+    assert.ok(knownOut.injectSteps[0].systemMessage.metadata.user_markdown.includes("Marked as known: Note for known."))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // not-useful
+    await writePendingNote(
+      conv,
+      {
+        conversationId: conv,
+        note: { line: "Note for noise.", tag: "Heads up" },
+      },
+      dir,
+    )
+    const notUsefulOut = await runCmd(7, "/ysk not-useful")
+    assert.equal(notUsefulOut.terminationBehavior, "terminate")
+    assert.ok(
+      notUsefulOut.injectSteps[0].systemMessage.metadata.user_markdown.includes(
+        "Recorded as not useful and dismissed: Note for noise.",
+      ),
+    )
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    const globalState = await loadGlobalState(dir)
+    assert.ok(globalState.feedback.some((f) => f.verdict === "useful" && f.entry.includes("Note for useful.")))
+    assert.ok(globalState.feedback.some((f) => f.verdict === "not_useful" && f.entry.includes("Note for noise.")))
+    assert.ok(globalState.known.some((k) => k.line === "Note for known."))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and exits fast when spawning worker", async () => {
+  const dir = makeTempDir()
+  try {
+    const env = { YSK_DATA_DIR: dir }
+    const t = makeTranscript(dir, 2)
+    await saveSettingsPatch({ minMessages: 50 }, dir)
+
+    const internalRes = await runScript(
+      "scripts/hook-stop.mjs",
+      {
+        conversationId: "conv-stop",
+        transcriptPath: t,
+        cwd: dir,
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+      },
+      { ...env, YSK_INTERNAL: "1" },
+    )
+    assert.equal(internalRes.code, 0)
+    assert.deepEqual(JSON.parse(internalRes.stdout), {})
+
+    const skipRes = await runScript(
+      "scripts/hook-stop.mjs",
+      {
+        conversationId: "conv-stop",
+        transcriptPath: t,
+        cwd: dir,
+        terminationReason: "TOOL_CALL",
+        fullyIdle: false,
+      },
+      env,
+    )
+    assert.equal(skipRes.code, 0)
+    assert.deepEqual(JSON.parse(skipRes.stdout), {})
+
+    const start = Date.now()
+    const spawnRes = await runScript(
+      "scripts/hook-stop.mjs",
+      {
+        conversationId: "conv-stop-fast",
+        transcriptPath: t,
+        workspacePaths: [dir],
+        modelName: "m",
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      env,
+    )
+    const elapsed = Date.now() - start
+    assert.equal(spawnRes.code, 0)
+    assert.deepEqual(JSON.parse(spawnRes.stdout), {})
+    assert.ok(elapsed < 5000, `hook-stop took too long: ${elapsed}ms`)
+
+    const latest = await readLatestSession(dir)
+    assert.equal(latest?.conversationId, "conv-stop-fast")
+    assert.equal(latest?.cwd, dir)
+
+    // Brief wait so detached worker finishes reading before temp dir cleanup
+    await new Promise((r) => setTimeout(r, 250))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("statusline outputs nothing when idle, checking indicator, and ANSI pending notes", async () => {
+  const dir = makeTempDir()
+  try {
+    const env = { YSK_DATA_DIR: dir }
+
+    const idle = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "conv-sl", terminal_width: 100 },
+      env,
+    )
+    assert.equal(idle.code, 0)
+    assert.equal(idle.stdout, "")
+
+    await writeChecking("conv-sl", { conversationId: "conv-sl", startedAt: Date.now() }, dir)
+    const checking = await runScript(
+      "scripts/statusline.mjs",
+      { session_id: "conv-sl", terminal_width: 100 },
+      env,
+    )
+    assert.equal(checking.code, 0)
+    assert.equal(checking.stdout, "\x1b[2m◌ You should know · checking…\x1b[0m\n")
+
+    await writePendingNote(
+      "conv-sl",
+      {
+        conversationId: "conv-sl",
+        note: { line: "Watch out for silent fallback.", tag: "Heads up" },
+      },
+      dir,
+    )
+    const headsUp = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "conv-sl", terminal_width: 120 },
+      env,
+    )
+    assert.equal(headsUp.code, 0)
+    assert.ok(headsUp.stdout.startsWith("\x1b[33m● Heads up\x1b[0m · Watch out for silent fallback."))
+    assert.ok(headsUp.stdout.includes("/ysk read|useful|ask|known|dismiss"))
+
+    await writePendingNote(
+      "conv-sl",
+      {
+        conversationId: "conv-sl",
+        note: { line: "Session state uses hashed filenames.", tag: "You should know" },
+      },
+      dir,
+    )
+    const ysk = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: "conv-sl", terminal_width: 120 },
+      env,
+    )
+    assert.equal(ysk.code, 0)
+    assert.ok(ysk.stdout.startsWith("\x1b[36m● You should know\x1b[0m · Session state uses hashed filenames."))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

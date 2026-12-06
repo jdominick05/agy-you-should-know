@@ -1,0 +1,21 @@
+{
+  "name": "agy-you-should-know",
+  "version": "0.1.0",
+  "description": "A CLI side observer for Antigravity (agy) that surfaces one thing you might have missed.",
+  "license": "AGPL-3.0-or-later",
+  "author": "jdominick05",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jdominick05/agy-you-should-know.git"
+  },
+  "homepage": "https://github.com/jdominick05/agy-you-should-know#readme",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "validate": "agy plugin validate --strict .",
+    "install:plugin": "node scripts/install.mjs"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "you-should-know": {
+    "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-pre-invocation.mjs",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/hook-stop.mjs",
+        "timeout": 100
+      }
+    ]
+  }
+}
