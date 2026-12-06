@@ -37,8 +37,8 @@ node tools/privacy-scan.mjs .
 
 Open the PR with plain `Closes #N`, a `Demo:` line (`<command> -> <observed result>`),
 and `Reuses:` / `Removes:` when additions exceed deletions. Request a review on
-the head (`agent-review:v1`) and merge only when `node tools/pr-ready.mjs <n> --wait 1800`
-prints `RESULT PASS`.
+the head by commenting `@codex review` (`chatgpt-codex-connector`) and merge only
+when `node tools/pr-ready.mjs <n> --wait 1800` prints `RESULT PASS`.
 
 ## Scope of a slice
 

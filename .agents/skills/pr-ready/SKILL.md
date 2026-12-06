@@ -28,8 +28,8 @@ it changes and posts nothing.
    | Line | Meaning | Next |
    |---|---|---|
    | `ci` | a check failed on the head | read the failing job's log, fix, push |
-   | `review: last reviewed commit X, head is Y` | the reviewer saw an older commit | request a new `agent-review:v1` review on head `Y` |
-   | `review: findings open` | a finding stands on the head | fix it or answer in its thread, then ask again |
+   | `review: reviewed commit X, head is Y` | `chatgpt-codex-connector` reviewed an older commit | comment `@codex review` on the PR for head `Y` |
+   | `review: Codex reports unresolved findings` | a finding stands on the head | fix it with a test, resolve the thread, push, and comment `@codex review` |
    | `threads: N unresolved` | the branch rules refuse the merge | reply with the fixing commit or the reason, then resolve |
    | `evidence` | no `Demo:` line with observed result | add `<command> -> <observed result>` |
    | `size` | net-additive without `Reuses:`/`Removes:` | say what it extends and what it removed; "nothing existing" must name the search terms and paths |
@@ -55,7 +55,8 @@ it changes and posts nothing.
 
 - `ALLOWED_BASES`: `["main"]`
 - `REQUIRED_CHECKS`: `["test", "pr-metadata", "privacy"]`
-- `REVIEW_MARKER`: `"agent-review:v1"` (or native GitHub `APPROVED` on the head)
+- `DEFAULT_REVIEWER`: `"chatgpt-codex-connector"` (stripping `[bot]`, overridable via `REVIEWER` env)
+- `REVIEW_MARKER`: `"codex-review-state:v1"` (with `Reviewed commit: <sha>` fallback)
 
 `--metadata` runs only `base`, `evidence`, `size`, `close`, and `text`; CI runs
 it on every pull request.

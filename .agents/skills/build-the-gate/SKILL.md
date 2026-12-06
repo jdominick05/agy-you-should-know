@@ -27,9 +27,10 @@ node tools/pr-ready.mjs <pr-number> [--wait SECONDS] [--metadata] [-R OWNER/REPO
 1. **Base:** Open PR targeting `main`, not draft, no merge conflict.
 2. **CI on the head:** Every required check (`test`, `pr-metadata`, `privacy`)
    completed with `success` on the current head SHA.
-3. **Review on the head:** Latest `agent-review:v1` comment (or native GitHub
-   `APPROVED` review) names the exact head SHA with `RESULT: PASS` and no open
-   findings.
+3. **Review on the head:** Latest `codex-review-state:v1` comment/review from
+   `chatgpt-codex-connector` (stripping `[bot]`, overridable via `REVIEWER`;
+   with `Reviewed commit: <sha>` fallback) names the exact head SHA with a
+   success status (`completed` / `success`) and `has_unresolved_findings: false`.
 4. **Threads:** Zero unresolved review threads.
 5. **Evidence:** Non-empty `Demo: <command> -> <observed result>`.
 6. **Size:** When additions exceed deletions, non-empty `Reuses:` and
@@ -41,12 +42,14 @@ node tools/pr-ready.mjs <pr-number> [--wait SECONDS] [--metadata] [-R OWNER/REPO
 
 ## Required self-test (mandatory)
 
-`node tools/pr-ready.mjs --self-test` must reproduce all seven cases offline:
+`node tools/pr-ready.mjs --self-test` must reproduce all nine core cases offline:
 
 | Case | Expected result |
 |---|---|
 | Clean PR, review on head, all checks green, threads resolved | `RESULT PASS` |
 | Review names an older commit | `RESULT FAIL review: ...` |
+| Pending review status (`queued` / `in_progress` / `pending`) | `RESULT FAIL review: ...` (`PENDING` under `--wait`) |
+| Unresolved findings (`has_unresolved_findings: true`) | `RESULT FAIL review: ...` |
 | One unresolved review thread | `RESULT FAIL threads: 1 unresolved` |
 | Missing `Demo:` line | `RESULT FAIL evidence: missing Demo` |
 | Net-additive PR without `Reuses:`/`Removes:` | `RESULT FAIL size: ...` |

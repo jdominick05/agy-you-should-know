@@ -23,7 +23,20 @@ import { DEFAULT_SALT, loadPrivacyTerms, scanText } from "./privacy.mjs"
 
 export const REQUIRED_CHECKS = Object.freeze(["test", "pr-metadata", "privacy"])
 export const ALLOWED_BASES = Object.freeze(["main"])
-export const REVIEW_MARKER = "agent-review:v1"
+export const DEFAULT_REVIEWER = "chatgpt-codex-connector"
+export const REVIEW_MARKER = "codex-review-state:v1"
+
+const SUCCESS_REVIEW_STATUSES = new Set(["completed", "success"])
+const PENDING_REVIEW_STATUSES = new Set([
+  "pending",
+  "queued",
+  "in_progress",
+  "running",
+  "started",
+  "requested",
+  "waiting",
+])
+const REVIEWED_COMMIT_RE = /Reviewed\s+commit:\s*\**\s*`?([0-9a-fA-F]{7,40})`?/gi
 
 const POLL_MS = 30_000
 const PR_FIELDS =
@@ -151,43 +164,144 @@ function timestamp(value) {
   return Number.isFinite(parsed) ? parsed : 0
 }
 
-function compareComments(a, b) {
-  const left = timestamp(a.updated_at || a.created_at)
-  const right = timestamp(b.updated_at || b.created_at)
-  if (left !== right) return left - right
-  return String(a.id ?? "").localeCompare(String(b.id ?? ""))
+function normalizeLogin(login) {
+  const value = String(login || "").trim().toLowerCase()
+  return value.endsWith("[bot]") ? value.slice(0, -5) : value
 }
 
-function compareReviews(a, b) {
-  const difference = timestamp(a.submitted_at) - timestamp(b.submitted_at)
-  if (difference !== 0) return difference
-  return String(a.id ?? "").localeCompare(String(b.id ?? ""))
+export function loginMatches(login, reviewer = DEFAULT_REVIEWER) {
+  const target = normalizeLogin(reviewer || DEFAULT_REVIEWER)
+  return Boolean(target) && normalizeLogin(login) === target
+}
+
+function isPendingReviewStatus(status) {
+  const normalized = String(status || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[-\s]+/g, "_")
+  return PENDING_REVIEW_STATUSES.has(normalized)
+}
+
+function selectReviewPayload(obj) {
+  if (obj.code_review !== undefined && obj.code_review !== null) {
+    if (typeof obj.code_review !== "object" || Array.isArray(obj.code_review)) return null
+    return obj.code_review
+  }
+  if (obj.security_review !== undefined && obj.security_review !== null) {
+    if (typeof obj.security_review !== "object" || Array.isArray(obj.security_review)) return null
+    return obj.security_review
+  }
+  return obj
+}
+
+function extractFirstJsonObject(text) {
+  const start = text.indexOf("{")
+  if (start < 0) return null
+  const prefix = text.slice(0, start)
+  if (!/^[\s:]*$/.test(prefix)) return null
+
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let index = start; index < text.length; index++) {
+    const ch = text[index]
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === "\\") {
+        escaped = true
+      } else if (ch === '"') {
+        inString = false
+      }
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+    } else if (ch === "{") {
+      depth++
+    } else if (ch === "}") {
+      depth--
+      if (depth === 0) return text.slice(start, index + 1)
+    }
+  }
+  return null
 }
 
 /**
- * Parse the review marker. A marker comment can contain one reviewed commit
- * and one RESULT. Conflicting duplicate lines are malformed, not a pass.
+ * Parse the newest `codex-review-state:v1` JSON payload, or fall back to
+ * `Reviewed commit: <sha>`. A malformed newest marker fails closed instead of
+ * falling back to an earlier receipt in the same body.
  */
 export function parseReviewMarker(body) {
   const text = String(body || "")
-  if (!text.includes(REVIEW_MARKER)) return null
+  const markerIndex = text.lastIndexOf(REVIEW_MARKER)
+  if (markerIndex >= 0) {
+    const rest = text.slice(markerIndex + REVIEW_MARKER.length)
+    const jsonText = extractFirstJsonObject(rest)
+    if (!jsonText) {
+      return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(jsonText)
+    } catch {
+      return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+    }
+    const payload = selectReviewPayload(parsed)
+    if (!payload) {
+      return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+    }
 
-  const reviewed = []
-  for (const match of text.matchAll(/^\s*Reviewed commit:\s*`?([0-9a-fA-F]{7,40})`?\s*$/gm)) {
-    reviewed.push(match[1])
-  }
-  const results = []
-  for (const match of text.matchAll(/^\s*RESULT:\s*(PASS|FAIL)\s*$/gmi)) {
-    results.push(match[1].toUpperCase())
+    let sha = null
+    if (payload.commit_sha !== undefined && payload.commit_sha !== null && payload.commit_sha !== "") {
+      if (typeof payload.commit_sha !== "string") {
+        return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+      }
+      sha = payload.commit_sha.trim().toLowerCase()
+      if (!/^[0-9a-f]{7,40}$/.test(sha)) {
+        return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+      }
+    }
+
+    if (payload.status !== undefined && payload.status !== null && typeof payload.status !== "string") {
+      return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+    }
+    const status = typeof payload.status === "string" ? payload.status.trim() : ""
+
+    let hasFindings = null
+    if (payload.has_unresolved_findings !== undefined && payload.has_unresolved_findings !== null) {
+      if (typeof payload.has_unresolved_findings !== "boolean") {
+        return { source: "marker", malformed: true, reason: "malformed codex-review-state:v1 marker" }
+      }
+      hasFindings = payload.has_unresolved_findings
+    }
+
+    return {
+      source: "marker",
+      malformed: false,
+      sha,
+      status,
+      hasFindings,
+    }
   }
 
-  const uniqueReviewed = [...new Set(reviewed.map((value) => value.toLowerCase()))]
-  const uniqueResults = [...new Set(results)]
-  if (uniqueReviewed.length !== 1 || uniqueResults.length !== 1) {
-    return { malformed: true, reason: "malformed review marker" }
+  let lastMatch = null
+  for (const match of text.matchAll(REVIEWED_COMMIT_RE)) {
+    lastMatch = match
   }
-
-  return { reviewed: reviewed[0], result: uniqueResults[0] }
+  if (lastMatch) {
+    return {
+      source: "reviewed-commit",
+      malformed: false,
+      sha: lastMatch[1].toLowerCase(),
+      status: "completed",
+      hasFindings: false,
+    }
+  }
+  return null
 }
 
 function reviewedMatchesHead(reviewed, head) {
@@ -198,72 +312,79 @@ function reviewedMatchesHead(reviewed, head) {
 }
 
 /**
- * The latest marker comment is authoritative. If there is no marker, a native
- * APPROVED review on the head is accepted as a fallback. A verdict for an
- * older commit fails and prints both SHAs.
+ * Check the newest Codex review state (`codex-review-state:v1` JSON payload,
+ * or `Reviewed commit: <sha>` fallback) from `chatgpt-codex-connector`
+ * (stripping `[bot]`, overridable via `REVIEWER`).
  */
-export function checkReview(snapshot, { reviewer = "" } = {}) {
+export function checkReview(snapshot, { reviewer = DEFAULT_REVIEWER } = {}) {
   const head = String(snapshot.pr?.headRefOid || "")
-  const reviewerLogin = String(reviewer || "").trim().toLowerCase()
-  const byReviewer = (login) =>
-    !reviewerLogin || String(login || "").toLowerCase() === reviewerLogin
+  const targetReviewer = String(reviewer || DEFAULT_REVIEWER).trim() || DEFAULT_REVIEWER
+  const comments = Array.isArray(snapshot.comments) ? snapshot.comments : []
+  const reviews = Array.isArray(snapshot.reviews) ? snapshot.reviews : []
 
-  const comments = (snapshot.comments || [])
-    .filter((comment) => String(comment.body || "").includes(REVIEW_MARKER))
-    .filter((comment) => byReviewer(comment.author?.login))
-    .slice()
-    .sort(compareComments)
+  const entries = [
+    ...comments.map((comment, index) => ({
+      body: comment.body || "",
+      author: comment.author?.login || "",
+      time: timestamp(comment.updated_at || comment.created_at),
+      order: index,
+    })),
+    ...reviews.map((review, index) => ({
+      body: review.body || "",
+      author: review.author?.login || "",
+      time: timestamp(review.submitted_at || review.created_at),
+      order: comments.length + index,
+    })),
+  ]
 
-  const latestComment = comments[comments.length - 1]
-  if (latestComment) {
-    const marker = parseReviewMarker(latestComment.body)
-    if (!marker || marker.malformed) return fail("review", "malformed review marker")
-    if (!reviewedMatchesHead(marker.reviewed, head)) {
-      return fail("review", `reviewed commit ${marker.reviewed}, head is ${head}`)
+  const markerEntries = []
+  const fallbackEntries = []
+  for (const entry of entries) {
+    if (!loginMatches(entry.author, targetReviewer)) continue
+    const state = parseReviewMarker(entry.body)
+    if (!state) continue
+    if (state.source === "marker") {
+      markerEntries.push({ entry, state })
+    } else {
+      fallbackEntries.push({ entry, state })
     }
-    if (marker.result === "FAIL") return fail("review", "RESULT FAIL")
-    return pass("review")
   }
 
-  const reviews = (snapshot.reviews || [])
-    .filter((review) => byReviewer(review.author?.login))
-    .slice()
-    .sort(compareReviews)
-
-  // A later COMMENTED review does not revoke an approval, and a later
-  // APPROVED review clears an earlier change request. Only each author's
-  // latest decisive review counts.
-  const latestDecisive = new Map()
-  for (const review of reviews) {
-    const state = String(review.state || "").toUpperCase()
-    if (state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue
-    const login = String(review.author?.login || "").toLowerCase()
-    const key = login || `anonymous-${review.id ?? ""}`
-    const previous = latestDecisive.get(key)
-    if (!previous || compareReviews(previous, review) <= 0) latestDecisive.set(key, review)
-  }
-  const decisive = [...latestDecisive.values()]
-
-  const changesOnHead = decisive.filter(
-    (review) =>
-      String(review.state || "").toUpperCase() === "CHANGES_REQUESTED" &&
-      reviewedMatchesHead(review.commit_id, head),
-  )
-  if (changesOnHead.length > 0) return fail("review", "changes requested")
-
-  const approvals = decisive.filter(
-    (review) => String(review.state || "").toUpperCase() === "APPROVED" && review.commit_id,
-  )
-  const approvalOnHead = approvals.find((review) => reviewedMatchesHead(review.commit_id, head))
-  if (approvalOnHead) return pass("review")
-
-  if (approvals.length > 0) {
-    const sortedApprovals = approvals.slice().sort(compareReviews)
-    const latestApproval = sortedApprovals[sortedApprovals.length - 1]
-    return fail("review", `reviewed commit ${latestApproval.commit_id}, head is ${head}`)
+  const pool = markerEntries.length > 0 ? markerEntries : fallbackEntries
+  if (pool.length === 0) {
+    return fail("review", `no Codex review on ${head}`, { pending: true })
   }
 
-  return fail("review", `no review on ${head}`, { pending: true })
+  pool.sort((left, right) => {
+    if (left.entry.time !== right.entry.time) return left.entry.time - right.entry.time
+    return left.entry.order - right.entry.order
+  })
+  const { state } = pool[pool.length - 1]
+
+  if (state.malformed) {
+    return fail("review", state.reason || "malformed codex-review-state:v1 marker")
+  }
+  if (state.sha && !reviewedMatchesHead(state.sha, head)) {
+    return fail("review", `reviewed commit ${state.sha}, head is ${head}`)
+  }
+  if (isPendingReviewStatus(state.status)) {
+    return fail("review", `Codex review is ${state.status}`, { pending: true })
+  }
+  if (!state.sha) {
+    return fail("review", "malformed codex-review-state:v1 marker: missing commit_sha")
+  }
+
+  const normalizedStatus = state.status.trim().toLowerCase()
+  if (!SUCCESS_REVIEW_STATUSES.has(normalizedStatus)) {
+    return fail("review", `Codex review status is ${state.status || "missing"}`)
+  }
+  if (state.hasFindings === null) {
+    return fail("review", "malformed codex-review-state:v1 marker: missing has_unresolved_findings")
+  }
+  if (state.hasFindings) {
+    return fail("review", "Codex reports unresolved findings")
+  }
+  return pass("review")
 }
 
 /** Outdated threads still count until someone resolves them. */
@@ -448,7 +569,7 @@ export function evaluatePr(snapshot, options = {}) {
   checks.push(checkBase(pr))
   if (!metadata) {
     checks.push(checkCi(snapshot.checks, pr.headRefOid))
-    checks.push(checkReview(snapshot, { reviewer: options.reviewer || "" }))
+    checks.push(checkReview(snapshot, { reviewer: options.reviewer || DEFAULT_REVIEWER }))
     checks.push(checkThreads(snapshot.threads))
   }
   checks.push(checkEvidence(pr))
@@ -493,6 +614,10 @@ export function renderResult(evaluation) {
 const SELF_TEST_HEAD = "a".repeat(40)
 const SELF_TEST_OLD = "b".repeat(40)
 
+function formatCodexMarker(payload) {
+  return `<!-- ${REVIEW_MARKER} ${JSON.stringify(payload)} -->`
+}
+
 function makeSnapshot() {
   return {
     pr: {
@@ -531,13 +656,14 @@ function makeSnapshot() {
     comments: [
       {
         id: 1,
-        body: [
-          "<!-- agent-review:v1 -->",
-          `Reviewed commit: ${SELF_TEST_HEAD}`,
-          "RESULT: PASS",
-          "Findings: none",
-        ].join("\n"),
-        author: { login: "reviewer" },
+        body: formatCodexMarker({
+          code_review: {
+            commit_sha: SELF_TEST_HEAD,
+            status: "completed",
+            has_unresolved_findings: false,
+          },
+        }),
+        author: { login: `${DEFAULT_REVIEWER}[bot]` },
         created_at: "2026-01-01T01:00:00Z",
       },
     ],
@@ -551,22 +677,146 @@ export function runSelfTest() {
   const cases = []
 
   cases.push({
-    name: "clean PR",
+    name: "clean PR (code_review)",
     snapshot: makeSnapshot(),
     expected: "RESULT PASS",
   })
 
   {
     const snapshot = makeSnapshot()
-    snapshot.comments[0].body = [
-      "<!-- agent-review:v1 -->",
-      `Reviewed commit: ${SELF_TEST_OLD}`,
-      "RESULT: PASS",
-    ].join("\n")
+    snapshot.comments[0].body = formatCodexMarker({
+      security_review: {
+        commit_sha: SELF_TEST_HEAD,
+        status: "completed",
+        has_unresolved_findings: false,
+      },
+    })
+    cases.push({
+      name: "clean PR (security_review)",
+      snapshot,
+      expected: "RESULT PASS",
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = formatCodexMarker({
+      commit_sha: SELF_TEST_HEAD,
+      status: "completed",
+      has_unresolved_findings: false,
+    })
+    cases.push({
+      name: "clean PR (root payload)",
+      snapshot,
+      expected: "RESULT PASS",
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = `Reviewed commit: ${SELF_TEST_HEAD}`
+    cases.push({
+      name: "clean PR (Reviewed commit fallback)",
+      snapshot,
+      expected: "RESULT PASS",
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = formatCodexMarker({
+      code_review: {
+        commit_sha: SELF_TEST_OLD,
+        status: "completed",
+        has_unresolved_findings: false,
+      },
+    })
     cases.push({
       name: "review on an older commit",
       snapshot,
       expected: `RESULT FAIL review: reviewed commit ${SELF_TEST_OLD}, head is ${SELF_TEST_HEAD}`,
+      expectedPending: false,
+    })
+  }
+
+  for (const status of ["queued", "in_progress", "pending"]) {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = formatCodexMarker({
+      code_review: {
+        commit_sha: status === "queued" ? null : SELF_TEST_HEAD,
+        status,
+        has_unresolved_findings: false,
+      },
+      security_review: {
+        commit_sha: SELF_TEST_HEAD,
+        status: "completed",
+        has_unresolved_findings: false,
+      },
+    })
+    cases.push({
+      name: `pending review status (${status})`,
+      snapshot,
+      expected: `RESULT FAIL review: Codex review is ${status}`,
+      expectedPending: true,
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = formatCodexMarker({
+      code_review: {
+        commit_sha: SELF_TEST_HEAD,
+        status: "completed",
+        has_unresolved_findings: true,
+      },
+    })
+    cases.push({
+      name: "unresolved findings",
+      snapshot,
+      expected: "RESULT FAIL review: Codex reports unresolved findings",
+      expectedPending: false,
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = formatCodexMarker({
+      code_review: {
+        commit_sha: SELF_TEST_HEAD,
+        status: "failed",
+        has_unresolved_findings: false,
+      },
+    })
+    cases.push({
+      name: "non-success review status",
+      snapshot,
+      expected: "RESULT FAIL review: Codex review status is failed",
+      expectedPending: false,
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].body = [
+      `Reviewed commit: ${SELF_TEST_HEAD}`,
+      `<!-- ${REVIEW_MARKER} {not-valid-json} -->`,
+    ].join("\n")
+    cases.push({
+      name: "malformed newest marker",
+      snapshot,
+      expected: "RESULT FAIL review: malformed codex-review-state:v1 marker",
+      expectedPending: false,
+    })
+  }
+
+  {
+    const snapshot = makeSnapshot()
+    snapshot.comments[0].author = { login: "custom-reviewer[bot]" }
+    cases.push({
+      name: "REVIEWER override",
+      snapshot,
+      options: { reviewer: "custom-reviewer" },
+      expected: "RESULT PASS",
     })
   }
 
@@ -636,15 +886,28 @@ export function runSelfTest() {
 
   let failed = 0
   for (const testCase of cases) {
-    const evaluation = evaluatePr(testCase.snapshot, { terms })
+    const evaluation = evaluatePr(testCase.snapshot, { terms, ...testCase.options })
     const lines = renderResult(evaluation)
     const actual = lines[lines.length - 1]
-    if (actual === testCase.expected) {
+    const pendingOk =
+      testCase.expectedPending === undefined || evaluation.pending === testCase.expectedPending
+    const waitOk =
+      testCase.expectedPending !== true ||
+      evaluatePr(testCase.snapshot, { terms, ...testCase.options, waiting: true }).result ===
+        "PENDING"
+
+    if (actual === testCase.expected && pendingOk && waitOk) {
       console.log(`PASS self-test: ${testCase.name}`)
     } else {
       console.log(`FAIL self-test: ${testCase.name}`)
       console.log(`  expected: ${testCase.expected}`)
       console.log(`  actual:   ${actual}`)
+      if (!pendingOk) {
+        console.log(`  expected pending: ${testCase.expectedPending}, actual: ${evaluation.pending}`)
+      }
+      if (!waitOk) {
+        console.log("  expected waiting evaluation result to be PENDING")
+      }
       failed++
     }
   }
@@ -800,6 +1063,7 @@ function normalizeReview(review) {
     commit_id: review.commit_id || "",
     author: { login: review.user?.login || "" },
     submitted_at: review.submitted_at || "",
+    created_at: review.created_at || "",
     body: review.body || "",
   }
 }
@@ -1059,7 +1323,7 @@ async function main() {
     const evaluationOptions = {
       metadata: options.metadata,
       waiting: waitSeconds > 0,
-      reviewer: process.env.REVIEWER || "",
+      reviewer: process.env.REVIEWER || DEFAULT_REVIEWER,
       terms,
     }
     const deadline = waitSeconds > 0 ? Date.now() + waitSeconds * 1000 : 0
