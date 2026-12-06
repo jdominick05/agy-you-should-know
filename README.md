@@ -8,8 +8,9 @@ quietly watches the session in the background and occasionally surfaces **one
 thing you might have missed**: a hidden tradeoff, a result that looks right but
 isn't, or a consequence that is easy to lose in a long run.
 
-It lives in your stacked `statusLine` bar and stays out of the main agent's
-context until you explicitly ask about a note with `/ysk useful` or `/ysk ask`.
+Pending notes sit in local storage and surface in your stacked `statusLine` bar,
+staying out of the main agent's context until you read or act on one with
+`/ysk read`, `/ysk useful`, or `/ysk ask`.
 
 > CLI port of [jdominick05/opencode-you-should-know](https://github.com/jdominick05/opencode-you-should-know),
 > adapted for `agy` hooks, `statusLine`, and stdio MCP with zero external npm
@@ -96,17 +97,24 @@ To configure `statusLine` manually in `~/.gemini/antigravity-cli/settings.json`:
 
 ### Note actions and context safety
 
-Pending notes live in local plugin storage, not in the main conversation.
-**Sending unrelated prompts does not inject or clear a pending note.** When the
-status bar shows a note, you choose what happens next:
+Pending notes stay out of the main conversation context while sitting in local
+plugin storage (visible via the stacked `statusLine`). **Sending unrelated
+prompts does not inject or clear a pending note.** Full note content only enters
+main-agent context when you run `/ysk read`, `/ysk useful`, or `/ysk ask` (or
+when `/ysk check` surfaces a new note). Commands that manage a note without
+opening it (`/ysk known`, `/ysk not-useful`, and `/ysk dismiss`) still inject a
+short verbatim confirmation line in the `PreInvocation` hook so the CLI echoes
+the result, without injecting the full explanation.
 
-- `/ysk read` — print the full note and plain-language explanation without spending main-agent context on it.
-- `/ysk useful [question]` — clear the note, record a positive feedback example, and ask the main agent to explain or act on it.
-- `/ysk ask [question]` — clear the note and ask the main agent about it **neutrally** (records no feedback, useful when verifying a suspect note).
-- `/ysk known` — record the topic as already known so the observer stops offering it.
-- `/ysk not-useful` — clear the note and record a negative example.
-- `/ysk dismiss` — clear the note **neutrally** without recording feedback.
-- `/ysk check` — force an observer check on the current session right now.
+When the status bar shows a note, you choose what happens next:
+
+- `/ysk read` — print the full note and plain-language explanation via a verbatim `PreInvocation` `systemMessage` (enters main-agent context; leaves the note pending).
+- `/ysk useful [question]` — clear the note, record a positive feedback example, and inject the note for the main agent to explain or act on.
+- `/ysk ask [question]` — clear the note and inject the note for the main agent **neutrally** (records no feedback, useful when verifying a suspect note).
+- `/ysk known` — record the topic as already known so the observer stops offering it (echoes a short one-line confirmation via `PreInvocation`).
+- `/ysk not-useful` — clear the note and record a negative example (echoes a short one-line confirmation via `PreInvocation`).
+- `/ysk dismiss` — clear the note **neutrally** without recording feedback (echoes a short one-line confirmation via `PreInvocation`).
+- `/ysk check` — force an observer check on the current session right now (injects the note card via `PreInvocation` if one is surfaced).
 
 ### Bounded feedback memory
 
