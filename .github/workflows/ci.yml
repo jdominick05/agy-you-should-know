@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+jobs:
+  test:
+    name: test
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm test
+      - run: node scripts/demo.mjs
+      - run: node tools/pr-ready.mjs --self-test
+      - run: node tools/privacy-scan.mjs --self-test
+      - run: node tools/validate-plugin.mjs --self-test
+
+  pr-metadata:
+    name: pr-metadata
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check PR metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/pr-ready.mjs ${{ github.event.pull_request.number }} --metadata
+
+  privacy:
+    name: privacy
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node tools/privacy-scan.mjs .

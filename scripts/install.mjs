@@ -128,7 +128,10 @@ function main() {
   }
 
   console.log(`Validating plugin at ${repoRoot}...`)
-  runAgy(["plugin", "validate", "--strict", repoRoot])
+  execFileSync(process.execPath, [path.join(repoRoot, "tools", "validate-plugin.mjs"), repoRoot], {
+    stdio: "inherit",
+    windowsHide: true,
+  })
 
   if (dryRun) {
     console.log(`[dry-run] Would run: agy plugin install ${repoRoot}`)

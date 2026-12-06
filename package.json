@@ -15,7 +15,10 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "validate": "agy plugin validate --strict .",
+    "demo": "node scripts/demo.mjs",
+    "privacy": "node tools/privacy-scan.mjs .",
+    "gate:self-test": "node tools/pr-ready.mjs --self-test && node tools/privacy-scan.mjs --self-test && node tools/validate-plugin.mjs --self-test",
+    "validate": "node tools/validate-plugin.mjs",
     "install:plugin": "node scripts/install.mjs"
   }
 }

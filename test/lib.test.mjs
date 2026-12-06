@@ -117,23 +117,23 @@ test("inScope handles Windows paths, allowlist, and exclude rules", () => {
   assert.equal(inScope(undefined, { projects: ["C:\\Work"], exclude: [] }), false)
 
   assert.equal(
-    inScope("C:\\Users\\Dev\\Project\\sub", {
-      projects: ["c:/users/dev/project/"],
+    inScope("C:\\Work\\Project\\sub", {
+      projects: ["c:/work/project/"],
       exclude: [],
     }),
     true,
   )
   assert.equal(
-    inScope("C:\\Users\\Dev\\ProjectTwo", {
-      projects: ["C:\\Users\\Dev\\Project"],
+    inScope("C:\\Work\\ProjectTwo", {
+      projects: ["C:\\Work\\Project"],
       exclude: [],
     }),
     false,
   )
   assert.equal(
-    inScope("C:\\Users\\Dev\\Project\\secret", {
-      projects: ["C:\\Users\\Dev\\Project"],
-      exclude: ["c:/users/dev/project/secret"],
+    inScope("C:\\Work\\Project\\secret", {
+      projects: ["C:\\Work\\Project"],
+      exclude: ["c:/work/project/secret"],
     }),
     false,
   )

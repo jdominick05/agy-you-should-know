@@ -69,17 +69,17 @@ test("parseCommand handles empty, note actions, resets, and settings", () => {
     key: "maxTranscriptChars",
     value: 16000,
   })
-  assert.deepEqual(parseCommand('projects add "C:\\Users\\Dev\\My Repo"'), {
+  assert.deepEqual(parseCommand('projects add "C:\\Work\\My Repo"'), {
     kind: "list",
     key: "projects",
     op: "add",
-    path: "C:\\Users\\Dev\\My Repo",
+    path: "C:\\Work\\My Repo",
   })
-  assert.deepEqual(parseCommand("exclude set /home/dev/private"), {
+  assert.deepEqual(parseCommand("exclude set /srv/dev/private"), {
     kind: "list",
     key: "exclude",
     op: "set",
-    path: "/home/dev/private",
+    path: "/srv/dev/private",
   })
   assert.deepEqual(parseCommand("projects remove \\\\server\\share\\repo"), {
     kind: "list",
@@ -149,8 +149,8 @@ test("normalizeModelSlug, applyOverrides, mergeSettings, and applyListChange", (
 })
 
 test("formatStatus and formatChange never leak machine paths", () => {
-  const secretProject = "C:\\Users\\AliceSecret\\private-repo"
-  const secretExclude = "/Users/alice-secret/secret-folder"
+  const secretProject = "C:\\Work\\PrivateOrg\\private-repo"
+  const secretExclude = "/srv/private-org/secret-folder"
   const options = applyOverrides(DEFAULT_OPTIONS, {
     projects: [secretProject],
     exclude: [secretExclude],
