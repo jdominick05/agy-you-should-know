@@ -38,6 +38,21 @@ test("parseCommand handles empty, note actions, resets, and settings", () => {
   assert.deepEqual(parseCommand("not_useful"), { kind: "note_action", action: "not_useful" })
   assert.deepEqual(parseCommand("noise"), { kind: "note_action", action: "not_useful" })
   assert.deepEqual(parseCommand("dismiss"), { kind: "note_action", action: "dismiss" })
+  assert.deepEqual(parseCommand("preview"), {
+    kind: "note_action",
+    action: "preview",
+    variant: "heads-up",
+  })
+  assert.deepEqual(parseCommand("preview heads-up"), {
+    kind: "note_action",
+    action: "preview",
+    variant: "heads-up",
+  })
+  assert.deepEqual(parseCommand("preview ysk"), {
+    kind: "note_action",
+    action: "preview",
+    variant: "ysk",
+  })
 
   assert.deepEqual(parseCommand("reset"), { kind: "reset", all: true })
   assert.deepEqual(parseCommand("reset all"), { kind: "reset", all: true })
@@ -97,6 +112,7 @@ test("parseCommand rejects invalid arguments and unknown subcommands", () => {
   assert.equal(parseCommand("known extra").kind, "error")
   assert.equal(parseCommand("not-useful extra").kind, "error")
   assert.equal(parseCommand("dismiss extra").kind, "error")
+  assert.equal(parseCommand("preview bogus").kind, "error")
   assert.equal(parseCommand("reset bogus").kind, "error")
   assert.equal(parseCommand("reset memory extra").kind, "error")
   assert.equal(parseCommand("unknown").kind, "error")

@@ -14,6 +14,11 @@ import {
   recordFeedback,
 } from "../src/observer.mjs"
 import {
+  formatPendingCard,
+  stripAnsi,
+  visualWidth,
+} from "../scripts/statusline.mjs"
+import {
   loadGlobalState,
   loadSessionRecord,
   readChecking,
@@ -638,7 +643,7 @@ test("hook-stop respects YSK_INTERNAL=1, skips non-NO_TOOL_CALL, and runs even w
   }
 })
 
-test("statusline outputs dim idle status, checking indicator, and ANSI pending notes", async () => {
+test("statusline outputs left-aligned idle/checking states and rounded multi-line ANSI note cards", async () => {
   const dir = makeTempDir()
   try {
     const env = { YSK_DATA_DIR: dir }
@@ -649,7 +654,7 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(watching.code, 0)
-    assert.equal(watching.stdout, "\x1b[2m◌ YSK · watching · /ysk\x1b[0m\n")
+    assert.equal(watching.stdout, "\x1b[2m○ ysk · watching · \x1b[0m\x1b[38;5;75m/ysk\x1b[0m\n")
 
     await saveSessionRecord("conv-sl", { lastAssistant: 12, checks: 3, ignored: 0, skip: 0 }, dir)
     const checked = await runScript(
@@ -658,7 +663,7 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(checked.code, 0)
-    assert.equal(checked.stdout, "\x1b[2m◌ YSK · 3 checks (no note) · /ysk\x1b[0m\n")
+    assert.equal(checked.stdout, "\x1b[2m○ ysk · 3 checks · \x1b[0m\x1b[38;5;75m/ysk\x1b[0m\n")
 
     await saveSettingsPatch({ enabled: false }, dir)
     const disabled = await runScript(
@@ -667,7 +672,7 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(disabled.code, 0)
-    assert.equal(disabled.stdout, "\x1b[2m◌ YSK · off (/ysk enabled on)\x1b[0m\n")
+    assert.equal(disabled.stdout, "\x1b[2m○ ysk · off · \x1b[0m\x1b[38;5;75m/ysk enabled on\x1b[0m\n")
     await saveSettingsPatch({ enabled: true }, dir)
 
     await writeChecking("conv-sl", { conversationId: "conv-sl", startedAt: Date.now() }, dir)
@@ -677,13 +682,17 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(checking.code, 0)
-    assert.equal(checking.stdout, "\x1b[2m◌ YSK · checking…\x1b[0m\n")
+    assert.equal(checking.stdout, "\x1b[38;5;81m◐\x1b[0m \x1b[2mysk · checking…\x1b[0m\n")
 
     await writePendingNote(
       "conv-sl",
       {
         conversationId: "conv-sl",
-        note: { line: "Watch out for silent fallback.", tag: "Heads up" },
+        note: {
+          line: "Watch out for silent fallback.",
+          tag: "Heads up",
+          explanation: "**Silent fallback**\n- Returns stale data when upstream times out.",
+        },
       },
       dir,
     )
@@ -693,8 +702,16 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(headsUp.code, 0)
-    assert.ok(headsUp.stdout.startsWith("\x1b[33m● Heads up\x1b[0m · Watch out for silent fallback."))
-    assert.ok(headsUp.stdout.includes("/ysk read|useful|ask|known|dismiss"))
+    const headsRows = headsUp.stdout.trimEnd().split("\n")
+    assert.ok(headsRows[0].includes("╭"))
+    assert.ok(headsRows[headsRows.length - 1].includes("╰"))
+    assert.ok(headsUp.stdout.includes("\x1b[1m\x1b[38;5;214m● Heads up\x1b[0m"))
+    assert.ok(headsUp.stdout.includes("Watch out for silent fallback."))
+    assert.ok(headsUp.stdout.includes("\x1b[1mSilent fallback\x1b[0m"))
+    assert.ok(headsUp.stdout.includes("\x1b[38;5;75m/ysk useful\x1b[0m"))
+    for (const row of headsRows) {
+      assert.equal(visualWidth(row), 104)
+    }
 
     await writePendingNote(
       "conv-sl",
@@ -710,7 +727,145 @@ test("statusline outputs dim idle status, checking indicator, and ANSI pending n
       env,
     )
     assert.equal(ysk.code, 0)
-    assert.ok(ysk.stdout.startsWith("\x1b[36m● You should know\x1b[0m · Session state uses hashed filenames."))
+    const yskRows = ysk.stdout.trimEnd().split("\n")
+    assert.ok(ysk.stdout.includes("\x1b[1m\x1b[38;5;81m● You should know\x1b[0m"))
+    assert.ok(ysk.stdout.includes("Session state uses hashed filenames."))
+    for (const row of yskRows) {
+      assert.equal(visualWidth(row), 104)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("formatPendingCard aligns box geometry across narrow widths, emojis, and truncated explanations", () => {
+  const narrow = formatPendingCard(
+    {
+      line: "Retry loop re-queues failed jobs with zero backoff 🚀 across workers.",
+      tag: "Heads up",
+      explanation: [
+        "**Thundering herd**",
+        "- Rapid retries trip rate limits across all workers simultaneously.",
+      ].join("\n"),
+    },
+    68,
+    { sample: true },
+  )
+  const narrowRows = narrow.split("\n")
+  assert.ok(narrowRows[1].includes("preview"))
+  assert.ok(stripAnsi(narrow).includes("🚀"))
+  for (const row of narrowRows) {
+    assert.equal(visualWidth(row), 68)
+  }
+
+  const longExplain = formatPendingCard(
+    {
+      line: "Prepared statement cache exceeds server limit.",
+      tag: "You should know",
+      explanation: [
+        "**Plan cache churn**",
+        "- Line one of details.",
+        "- Line two of details.",
+        "- Line three of details.",
+        "- Line four of details.",
+        "- Line five of details.",
+        "- Line six of details.",
+        "- Line seven of details.",
+      ].join("\n"),
+    },
+    100,
+  )
+  const longRows = longExplain.split("\n")
+  const plainLong = stripAnsi(longExplain)
+  assert.ok(plainLong.includes("… /ysk read"))
+  assert.equal(plainLong.includes("Line seven of details."), false)
+  for (const row of longRows) {
+    assert.equal(visualWidth(row), 100)
+  }
+})
+
+test("/ysk preview seeds a sample note whose actions leave memory, checks, and ignored untouched", async () => {
+  const dir = makeTempDir()
+  try {
+    const env = { YSK_DATA_DIR: dir }
+    const conv = "conv-preview"
+
+    const runCmd = async (step, cmdText) => {
+      const res = await runScript(
+        "scripts/hook-pre-invocation.mjs",
+        {
+          conversationId: conv,
+          cwd: dir,
+          modelName: "m",
+          lastUserInput: `<USER_REQUEST>${cmdText}</USER_REQUEST>`,
+          initialNumSteps: step,
+        },
+        env,
+      )
+      assert.equal(res.code, 0)
+      return JSON.parse(res.stdout)
+    }
+
+    // Default /ysk preview -> Heads up with sample: true
+    const preview1 = await runCmd(1, "/ysk preview")
+    assert.ok(preview1.injectSteps[0].systemMessage.systemMessage.includes("Preview note ready (Heads up"))
+    const pending1 = await readPendingNote(conv, dir)
+    assert.equal(pending1?.sample, true)
+    assert.equal(pending1?.note?.tag, "Heads up")
+
+    // statusLine renders preview badge and card
+    const sl = await runScript(
+      "scripts/statusline.mjs",
+      { conversation_id: conv, terminal_width: 100 },
+      env,
+    )
+    assert.equal(sl.code, 0)
+    assert.ok(stripAnsi(sl.stdout).includes("● Heads up · preview"))
+
+    // /ysk read keeps sample: true and displays note
+    const readOut = await runCmd(2, "/ysk read")
+    assert.ok(readOut.injectSteps[0].systemMessage.systemMessage.includes("Role cache keys omit tenant id"))
+    assert.equal((await readPendingNote(conv, dir))?.sample, true)
+
+    // /ysk known clears sample note WITHOUT recording in known
+    const knownOut = await runCmd(3, "/ysk known")
+    assert.ok(knownOut.injectSteps[0].systemMessage.systemMessage.includes("memory unchanged"))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // /ysk preview ysk -> You should know, then /ysk not-useful leaves feedback & ignored untouched
+    const preview2 = await runCmd(4, "/ysk preview ysk")
+    assert.ok(preview2.injectSteps[0].systemMessage.systemMessage.includes("Preview note ready (You should know"))
+    assert.equal((await readPendingNote(conv, dir))?.note?.tag, "You should know")
+    const notUsefulOut = await runCmd(5, "/ysk not-useful")
+    assert.ok(notUsefulOut.injectSteps[0].systemMessage.systemMessage.includes("memory unchanged"))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // /ysk preview + /ysk useful returns agent_prompt without recording feedback
+    await runCmd(6, "/ysk preview")
+    const usefulOut = await runCmd(7, "/ysk useful how do we fix this?")
+    assert.ok(usefulOut.injectSteps[0].systemMessage.systemMessage.includes("how do we fix this?"))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // /ysk preview + /ysk ask returns agent_prompt
+    await runCmd(8, "/ysk preview")
+    const askOut = await runCmd(9, "/ysk ask")
+    assert.ok(askOut.injectSteps[0].systemMessage.systemMessage.includes("Role cache keys omit tenant id"))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    // /ysk preview + /ysk dismiss clears cleanly
+    await runCmd(10, "/ysk preview")
+    const dismissOut = await runCmd(11, "/ysk dismiss")
+    assert.ok(dismissOut.injectSteps[0].systemMessage.systemMessage.includes("Dismissed preview note"))
+    assert.equal(await readPendingNote(conv, dir), null)
+
+    const globalState = await loadGlobalState(dir)
+    assert.equal(globalState.seen.length, 0)
+    assert.equal(globalState.known.length, 0)
+    assert.equal(globalState.feedback.length, 0)
+
+    const sessionRec = await loadSessionRecord(conv, dir)
+    assert.equal(sessionRec.checks, 0)
+    assert.equal(sessionRec.ignored, 0)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

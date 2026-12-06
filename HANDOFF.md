@@ -6,7 +6,7 @@
 - **Installed locally**: `you-should-know` synced to `~/.gemini/config/plugins/you-should-know` with stacked `statusLine` in `~/.gemini/antigravity-cli/settings.json`.
 - **Workflow adoption**: `agent-workflow` playbook adopted (head-bound `tools/pr-ready.mjs`, `tools/privacy-scan.mjs`, `tools/validate-plugin.mjs`, `scripts/demo.mjs`, CI workflow, `main` ruleset, issue/PR templates, and `.agents/` contributor profile/skills).
 - **Local gate status**:
-  - `npm test`: 27 tests passing
+  - `npm test`: 29 tests passing
   - `node scripts/demo.mjs`: `RESULT demo ok`
   - `node tools/validate-plugin.mjs`: `RESULT PASS`
   - `node tools/pr-ready.mjs --self-test`: `RESULT PASS`

@@ -397,6 +397,7 @@ export async function readPendingNote(conversationId, dataDir) {
   if (!raw || !isPlainObject(raw.note) || typeof raw.note.line !== "string" || !raw.note.line.trim()) {
     return null
   }
+  const isSample = raw.sample === true || raw.note.sample === true
   return {
     conversationId: typeof raw.conversationId === "string" ? raw.conversationId : String(conversationId ?? ""),
     note: {
@@ -405,24 +406,29 @@ export async function readPendingNote(conversationId, dataDir) {
       ...(typeof raw.note.explanation === "string" && raw.note.explanation
         ? { explanation: raw.note.explanation }
         : {}),
+      ...(raw.note.sample === true ? { sample: true } : {}),
     },
     createdAt: normalizeTimestamp(raw.createdAt),
     shownAt: normalizeTimestamp(raw.shownAt),
+    ...(isSample ? { sample: true } : {}),
   }
 }
 
 export async function writePendingNote(conversationId, pending, dataDir) {
   const dir = resolveDataDir(dataDir)
   const filePath = path.join(dir, "pending", `${conversationHash(conversationId)}.json`)
+  const isSample = pending?.sample === true || pending?.note?.sample === true
   const record = {
     conversationId: pending?.conversationId ?? conversationId,
     note: {
       line: String(pending?.note?.line ?? ""),
       tag: pending?.note?.tag === TAG_HEADS_UP ? TAG_HEADS_UP : TAG_YOU_SHOULD_KNOW,
       ...(pending?.note?.explanation ? { explanation: String(pending.note.explanation) } : {}),
+      ...(isSample ? { sample: true } : {}),
     },
     createdAt: normalizeTimestamp(pending?.createdAt) || Date.now(),
     shownAt: normalizeTimestamp(pending?.shownAt),
+    ...(isSample ? { sample: true } : {}),
   }
   await writeJsonAtomic(filePath, record)
   return record

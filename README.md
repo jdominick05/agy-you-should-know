@@ -78,12 +78,11 @@ Once installed, scope the observer in any `agy` chat using `/ysk`:
 When `statusLine` is enabled, a compact bar stacks beneath `agy`'s built-in
 status bar:
 
-- `◌ YSK · watching · /ysk` — idle, waiting for the `minMessages` threshold.
-- `◌ YSK · 3 checks (no note) · /ysk` — checks have run and returned `learn: none`.
-- `◌ YSK · off (/ysk enabled on)` — observer paused via `/ysk enabled off`.
-- `◌ YSK · checking…` — a background observer check is currently running.
-- `● Heads up · <summary> (/ysk read|useful|ask|known|dismiss)` — amber alert when a note is waiting.
-- `● You should know · <summary> (/ysk read|useful|ask|known|dismiss)` — cyan note when a note is waiting.
+- `○ ysk · watching · /ysk` — idle, waiting for the `minMessages` threshold.
+- `○ ysk · 3 checks · /ysk` — checks have run and returned `learn: none`.
+- `○ ysk · off · /ysk enabled on` — observer paused via `/ysk enabled off`.
+- `◐ ysk · checking…` — a background observer check is currently running with a soft cyan indicator.
+- Rounded multi-line card (`● Heads up` in warm amber or `● You should know` in cool cyan) — displays the full wrapped headline, formatted explanation (capped gracefully with `… /ysk read` if long), and scannable `/ysk` action hints right beneath the prompt.
 
 To configure `statusLine` manually in `~/.gemini/antigravity-cli/settings.json`:
 
@@ -114,6 +113,7 @@ When the status bar shows a note, you choose what happens next:
 - `/ysk known` — record the topic as already known so the observer stops offering it (echoes a short one-line confirmation via `PreInvocation`).
 - `/ysk not-useful` — clear the note and record a negative example (echoes a short one-line confirmation via `PreInvocation`).
 - `/ysk dismiss` — clear the note **neutrally** without recording feedback (echoes a short one-line confirmation via `PreInvocation`).
+- `/ysk preview [heads-up|ysk]` — seed a sample pending note card (`sample: true`) for the current conversation so you can see and test the card immediately without recording anything in `seen`, `known`, `feedback`, `checks`, or `ignored`.
 - `/ysk check` — force an observer check on the current session right now (injects the note card via `PreInvocation` if one is surfaced).
 
 ### Bounded feedback memory
@@ -176,6 +176,7 @@ the examples anytime with `/ysk reset memory`.
 /ysk memory                                show useful, dismissed, known, and seen counts
 
 /ysk read                                  show the pending note for this conversation
+/ysk preview [heads-up|ysk]                seed a sample note card without changing memory
 /ysk check                                 run an observer check right now
 /ysk useful [question]                     attach note to prompt, ask agent, record positive feedback
 /ysk ask [question]                        attach note to prompt and ask agent (neutral)

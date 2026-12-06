@@ -80,6 +80,7 @@ const USAGE = {
   maxTranscriptChars: "/ysk transcript <8000-200000>",
   projects: "/ysk projects add|remove|set <absolute path>",
   exclude: "/ysk exclude add|remove|set <absolute path>",
+  preview: "/ysk preview [heads-up|ysk]",
 }
 
 function hasOwn(value, key) {
@@ -348,6 +349,17 @@ export function parseCommand(text) {
     return { kind: "note_action", action: "dismiss" }
   }
 
+  if (lower === "preview") {
+    const arg = rest.trim().toLowerCase()
+    if (!arg || arg === "heads-up" || arg === "heads_up" || arg === "headsup") {
+      return { kind: "note_action", action: "preview", variant: "heads-up" }
+    }
+    if (arg === "ysk" || arg === "you-should-know" || arg === "you_should_know") {
+      return { kind: "note_action", action: "preview", variant: "ysk" }
+    }
+    return error("preview takes optional 'heads-up' or 'ysk'.", "preview")
+  }
+
   if (lower === "reset") {
     const target = rest.trim()
     if (!target) return { kind: "reset", all: true }
@@ -446,7 +458,8 @@ export function formatHelp() {
     "You should know (agy CLI)",
     "",
     "Note actions:",
-    "/ysk read — show the pending note for this conversation",
+        "/ysk read — show the pending note for this conversation",
+    "/ysk preview [heads-up|ysk] — seed a sample note card without changing memory",
     "/ysk check — run an observer check right now",
     "/ysk useful [question] — attach note to prompt, ask agent, record positive example",
     "/ysk ask [question] — attach note to prompt and ask agent (neutral)",
